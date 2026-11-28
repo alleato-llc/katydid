@@ -5,7 +5,7 @@ use iced::widget::{
     column, container, mouse_area, row, scrollable, text, text_editor, Column, Space,
 };
 use iced::{Alignment, Border, Color, Element, Length};
-use katydid_core::{Cipher, Format, Mode, NoteKind};
+use katydid_core::{Cipher, Compression, Format, Mode, NoteKind};
 use rime::theme::{self, Palette};
 use rime::widgets::{
     button, card, checkerboard, image_view, labeled, meter, path_field, pill, section,
@@ -143,6 +143,39 @@ fn hide_form(app: &App, p: Palette) -> Column<'_, Message> {
             select(&CostChoice::ALL[..], Some(app.cost), Message::Cost).width(Length::Fill),
         ));
     }
+    // What compression will do to the note as it stands, beside the control
+    // that decides it, so the choice has a visible consequence.
+    let packing = match app.packing() {
+        Some((Compression::None, raw, _)) => format!("{} bytes, stored uncompressed", grouped(raw)),
+        Some((used, raw, packed)) if packed < raw => {
+            format!("{} bytes, {} after {used}", grouped(raw), grouped(packed))
+        }
+        Some((used, raw, packed)) => {
+            format!(
+                "{} bytes, {} after {used} (no saving)",
+                grouped(raw),
+                grouped(packed)
+            )
+        }
+        None => String::new(),
+    };
+    let compression = row![
+        labeled(
+            "Compression",
+            select(
+                &Compression::ALL[..],
+                Some(app.compression),
+                Message::Compression
+            )
+            .width(Length::Fill),
+        ),
+        container(text(packing).size(12).color(p.muted))
+            .width(Length::Fill)
+            .padding(iced::Padding::default().top(20)),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+
     let password_label = if app.cipher.needs_password() {
         "Password"
     } else {
@@ -203,6 +236,7 @@ fn hide_form(app: &App, p: Palette) -> Column<'_, Message> {
         text(mode_blurb(app.mode)).size(12).color(p.muted),
         options,
         crypto,
+        compression,
         labeled(
             password_label,
             secure_input(

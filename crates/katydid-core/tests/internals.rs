@@ -8,7 +8,7 @@ use katydid_core::codec::Format;
 use katydid_core::crypto::{self, Cipher, KdfCost};
 use katydid_core::keystream::{Domain, SlotPicker, StegoKey};
 use katydid_core::note::{self, Header, Note};
-use katydid_core::{ecc, Error, Mode};
+use katydid_core::{ecc, Compression, Error, Mode};
 
 // --- keystream -------------------------------------------------------------
 
@@ -209,12 +209,20 @@ fn truncated_bodies_are_errors_not_panics() {
 #[test]
 fn frames_round_trip_and_reject_corruption() {
     let note = Note::file("a.txt", b"hello hello hello hello hello hello".to_vec());
-    let frame = note::seal_frame(&note, Cipher::None, b"", KdfCost::LIGHT).unwrap();
+    let frame = note::seal_frame(&note, Cipher::None, b"", KdfCost::LIGHT, Compression::Auto)
+        .unwrap()
+        .0;
     assert_eq!(&frame[..4], b"KTYD");
     let header = Header::parse(&frame).unwrap();
     assert_eq!(header.cipher, Cipher::None);
     assert_eq!(frame.len(), note::HEADER_LEN + header.rest_len());
-    assert_eq!(note::open_frame(&frame, b"").unwrap(), (note, Cipher::None));
+    let (opened, cipher, compression) = note::open_frame(&frame, b"").unwrap();
+    assert_eq!((opened, cipher), (note, Cipher::None));
+    assert_ne!(
+        compression,
+        Compression::Auto,
+        "a stored note names a real algorithm"
+    );
 
     for i in 0..frame.len() {
         let mut bad = frame.clone();
@@ -235,8 +243,10 @@ fn a_frame_cannot_be_relabelled_as_another_cipher() {
         Cipher::ChaCha20Poly1305,
         b"pw",
         KdfCost::LIGHT,
+        Compression::Auto,
     )
-    .unwrap();
+    .unwrap()
+    .0;
     // Same body layout, different cipher id; fix the CRC so only the AEAD's
     // binding of the header stands in the way.
     let mut forged = frame.clone();
@@ -252,7 +262,15 @@ fn a_frame_cannot_be_relabelled_as_another_cipher() {
 
 #[test]
 fn headers_reject_bad_magic_version_and_cipher() {
-    let good = note::seal_frame(&Note::text("x"), Cipher::None, b"", KdfCost::LIGHT).unwrap();
+    let good = note::seal_frame(
+        &Note::text("x"),
+        Cipher::None,
+        b"",
+        KdfCost::LIGHT,
+        Compression::Auto,
+    )
+    .unwrap()
+    .0;
     assert!(Header::parse(&good).is_some());
     assert!(Header::parse(&good[..9]).is_none());
     for (i, v) in [(0usize, b'X'), (4, 9), (5, 99)] {

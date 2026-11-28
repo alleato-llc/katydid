@@ -1,8 +1,8 @@
 //! The note (what gets hidden) and the frame (how its bytes are laid out).
 //!
 //! A **note** is text or a named file. Its plaintext encoding is
-//! `flags | name_len | name | data`, where `data` is deflated when that makes
-//! it smaller (small covers and the lossy carrier are tight on space).
+//! `flags | name_len | name | data`, where `data` is compressed as the user
+//! chose (see `compress`) and `flags` records how.
 //!
 //! A **frame** wraps the (possibly encrypted) note for a carrier:
 //!
@@ -17,12 +17,7 @@
 //! frame with the stego key before embedding, so none of this structure is
 //! visible in the image.
 
-use std::io::{Read, Write};
-
-use flate2::read::DeflateDecoder;
-use flate2::write::DeflateEncoder;
-use flate2::Compression;
-
+use crate::compress::{self, Compression};
 use crate::crypto::{self, Cipher, KdfCost};
 use crate::error::{Error, Result};
 
@@ -83,44 +78,40 @@ impl Note {
         }
     }
 
-    fn encode(&self) -> Vec<u8> {
+    fn encode(&self, compression: Compression) -> (Vec<u8>, Packing) {
         let name = self.file_name().unwrap_or("").as_bytes();
-        let packed = deflate(&self.data);
-        let (deflated, data) = match &packed {
-            Some(p) if p.len() < self.data.len() => (true, p.as_slice()),
-            _ => (false, self.data.as_slice()),
-        };
-        let mut flags = 0u8;
+        let (used, data) = compress::pack(&self.data, compression);
+        let mut flags = used.code() << CODEC_SHIFT;
         if matches!(self.kind, NoteKind::File { .. }) {
             flags |= FLAG_FILE;
-        }
-        if deflated {
-            flags |= FLAG_DEFLATED;
         }
         let mut out = Vec::with_capacity(2 + name.len() + data.len());
         out.push(flags);
         out.push(name.len() as u8);
         out.extend_from_slice(name);
-        out.extend_from_slice(data);
-        out
+        out.extend_from_slice(&data);
+        let packing = Packing {
+            compression: used,
+            original_bytes: self.data.len(),
+            packed_bytes: data.len(),
+        };
+        (out, packing)
     }
 
-    fn decode(bytes: &[u8]) -> Result<Self> {
+    fn decode(bytes: &[u8]) -> Result<(Self, Compression)> {
         let bad = || Error::Malformed("note encoding is truncated".into());
         let (&flags, rest) = bytes.split_first().ok_or_else(bad)?;
         let (&name_len, rest) = rest.split_first().ok_or_else(bad)?;
-        if flags & !(FLAG_FILE | FLAG_DEFLATED) != 0 {
+        if flags & !(FLAG_FILE | CODEC_MASK) != 0 {
             return Err(Error::Malformed("unknown note flags".into()));
         }
+        let codec = Compression::from_code((flags & CODEC_MASK) >> CODEC_SHIFT)
+            .ok_or_else(|| Error::Malformed("unknown note compression".into()))?;
         if rest.len() < name_len as usize {
             return Err(bad());
         }
         let (name, data) = rest.split_at(name_len as usize);
-        let data = if flags & FLAG_DEFLATED != 0 {
-            inflate(data)?
-        } else {
-            data.to_vec()
-        };
+        let data = compress::unpack(codec, data)?;
         let kind = if flags & FLAG_FILE != 0 {
             let name = std::str::from_utf8(name)
                 .map_err(|_| Error::Malformed("file name is not UTF-8".into()))?;
@@ -130,14 +121,27 @@ impl Note {
         } else {
             NoteKind::Text
         };
-        Ok(Note { kind, data })
+        Ok((Note { kind, data }, codec))
     }
 }
 
 const FLAG_FILE: u8 = 1;
-const FLAG_DEFLATED: u8 = 2;
-/// Ceiling on an inflated note, so a crafted note cannot be a zip bomb.
-const MAX_NOTE_BYTES: u64 = 256 * 1024 * 1024;
+/// Bits 1 to 3 of the flags hold the compression code. Code 1 (deflate) is
+/// bit 1 alone, which is exactly the "deflated" flag of notes written before
+/// the algorithm was a choice, so those still read.
+const CODEC_SHIFT: u8 = 1;
+const CODEC_MASK: u8 = 0b0000_1110;
+
+/// What compression did to a note's content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Packing {
+    /// The algorithm the note is stored in (never `Auto`).
+    pub compression: Compression,
+    /// Content size before compression.
+    pub original_bytes: usize,
+    /// Content size as stored, before encryption and framing.
+    pub packed_bytes: usize,
+}
 
 /// Reduce a name to a safe final path component of at most 255 bytes.
 fn sanitize_name(name: &str) -> String {
@@ -151,24 +155,6 @@ fn sanitize_name(name: &str) -> String {
     } else {
         clean
     }
-}
-
-fn deflate(data: &[u8]) -> Option<Vec<u8>> {
-    let mut enc = DeflateEncoder::new(Vec::new(), Compression::best());
-    enc.write_all(data).ok()?;
-    enc.finish().ok()
-}
-
-fn inflate(data: &[u8]) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    DeflateDecoder::new(data)
-        .take(MAX_NOTE_BYTES + 1)
-        .read_to_end(&mut out)
-        .map_err(|_| Error::Malformed("note data does not inflate".into()))?;
-    if out.len() as u64 > MAX_NOTE_BYTES {
-        return Err(Error::Malformed("note is implausibly large".into()));
-    }
-    Ok(out)
 }
 
 /// Frame magic.
@@ -210,23 +196,30 @@ impl Header {
 }
 
 /// Build the frame for `note`: encode, encrypt, wrap.
-pub fn seal_frame(note: &Note, cipher: Cipher, password: &[u8], cost: KdfCost) -> Result<Vec<u8>> {
+pub fn seal_frame(
+    note: &Note,
+    cipher: Cipher,
+    password: &[u8],
+    cost: KdfCost,
+    compression: Compression,
+) -> Result<(Vec<u8>, Packing)> {
     let mut frame = Vec::new();
     frame.extend_from_slice(&MAGIC);
     frame.push(VERSION);
     frame.push(cipher.code());
-    let body = crypto::seal(cipher, password, cost, &frame[..AAD_LEN], &note.encode())?;
+    let (plain, packing) = note.encode(compression);
+    let body = crypto::seal(cipher, password, cost, &frame[..AAD_LEN], &plain)?;
     let len = u32::try_from(body.len())
         .map_err(|_| Error::InvalidOption("note is larger than 4 GiB".into()))?;
     frame.extend_from_slice(&len.to_le_bytes());
     frame.extend_from_slice(&body);
     let crc = crc32fast::hash(&frame);
     frame.extend_from_slice(&crc.to_le_bytes());
-    Ok(frame)
+    Ok((frame, packing))
 }
 
 /// Open a complete frame (header, body, CRC) recovered by a carrier.
-pub fn open_frame(frame: &[u8], password: &[u8]) -> Result<(Note, Cipher)> {
+pub fn open_frame(frame: &[u8], password: &[u8]) -> Result<(Note, Cipher, Compression)> {
     let header = Header::parse(frame).ok_or(Error::NothingFound)?;
     if frame.len() != HEADER_LEN + header.rest_len() {
         return Err(Error::Malformed(
@@ -245,5 +238,6 @@ pub fn open_frame(frame: &[u8], password: &[u8]) -> Result<(Note, Cipher)> {
         &frame[..AAD_LEN],
         &signed[HEADER_LEN..],
     )?;
-    Ok((Note::decode(&plain)?, header.cipher))
+    let (note, compression) = Note::decode(&plain)?;
+    Ok((note, header.cipher, compression))
 }

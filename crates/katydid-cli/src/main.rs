@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use katydid_core::files::{self, HideRequest, NoteSource};
-use katydid_core::{Cipher, Format, HideOptions, KdfCost, Mode, NoteKind};
+use katydid_core::{Cipher, Compression, Format, HideOptions, KdfCost, Mode, NoteKind};
 use zeroize::Zeroizing;
 
 mod json;
@@ -89,6 +89,10 @@ struct HideArgs {
     /// Argon2id passes (overrides the --kdf preset's).
     #[arg(long, value_name = "N")]
     kdf_time: Option<u32>,
+    /// Compress the note before encrypting it: auto (try all, keep the
+    /// smallest), none, deflate, zstd or brotli.
+    #[arg(long, value_parser = parse_compression, default_value = "auto", value_name = "ALGORITHM")]
+    compress: Compression,
     /// lsb: low bits used per color sample.
     #[arg(long, default_value_t = 1, value_name = "1|2")]
     bits: u8,
@@ -147,6 +151,13 @@ fn parse_mode(s: &str) -> Result<Mode, String> {
 fn parse_cipher(s: &str) -> Result<Cipher, String> {
     Cipher::parse(s).ok_or_else(|| {
         let ids: Vec<&str> = Cipher::ALL.iter().map(|c| c.id()).collect();
+        format!("expected one of: {}", ids.join(", "))
+    })
+}
+
+fn parse_compression(s: &str) -> Result<Compression, String> {
+    Compression::parse(s).ok_or_else(|| {
+        let ids: Vec<&str> = Compression::ALL.iter().map(|c| c.id()).collect();
         format!("expected one of: {}", ids.join(", "))
     })
 }
@@ -253,6 +264,7 @@ fn hide(args: HideArgs) -> Result<(), String> {
             mode,
             cipher: args.cipher,
             kdf,
+            compression: args.compress,
             lsb_bits: args.bits,
             quality: args.quality,
             strength: args.strength,
@@ -267,6 +279,9 @@ fn hide(args: HideArgs) -> Result<(), String> {
         o.str("format", report.format.id());
         o.str("mode", report.mode.id());
         o.str("cipher", report.cipher.id());
+        o.str("compression", report.compression.id());
+        o.num("note_bytes", report.note_bytes as u64);
+        o.num("packed_bytes", report.packed_bytes as u64);
         o.num("width", report.width as u64);
         o.num("height", report.height as u64);
         o.num("embedded_bytes", report.embedded_bytes as u64);
@@ -292,8 +307,9 @@ fn hide(args: HideArgs) -> Result<(), String> {
             None => format!("{} bytes", report.embedded_bytes),
         };
         eprintln!("hid {used} in {} ({detail})", request.output.display());
+        eprintln!("note: {}", report.compression_summary());
         if (report.quality, report.strength) != expected(&request.options) {
-            eprintln!("note: quality or strength was raised so the note survives encoding");
+            eprintln!("quality or strength was raised so the note survives encoding");
         }
     }
     Ok(())
@@ -317,6 +333,7 @@ fn reveal(args: RevealArgs) -> Result<(), String> {
         let mut o = json::Object::new();
         o.str("mode", found.mode.id());
         o.str("cipher", found.cipher.id());
+        o.str("compression", found.compression.id());
         o.num("bytes", note.data.len() as u64);
         match &note.kind {
             NoteKind::Text => {
@@ -352,7 +369,12 @@ fn reveal(args: RevealArgs) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         eprintln!("saved {} bytes to {}", note.data.len(), saved.display());
     }
-    eprintln!("found in {} mode, {}", found.mode.id(), found.cipher.id());
+    eprintln!(
+        "found in {} mode, {}, compression {}",
+        found.mode.id(),
+        found.cipher.id(),
+        found.compression.id()
+    );
     Ok(())
 }
 
@@ -414,6 +436,10 @@ fn list() {
     println!("ciphers (all keyed by Argon2id):");
     for cipher in Cipher::ALL {
         println!("  {:<22}{}", cipher.id(), cipher.label());
+    }
+    println!("compression (--compress):");
+    for compression in Compression::ALL {
+        println!("  {:<22}{}", compression.id(), compression.label());
     }
     println!("argon2id cost presets (--kdf):");
     for (name, cost) in KdfCost::PRESETS {

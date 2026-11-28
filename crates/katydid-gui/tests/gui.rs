@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use iced::widget::text_editor;
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
-use katydid_core::{Cipher, Format, Mode};
+use katydid_core::{Cipher, Compression, Format, Mode};
 use katydid_gui::app::{CostChoice, Job, NoteInput, Tone};
 use katydid_gui::{view, App, Dialogs, Effect, Message, Tab};
 
@@ -202,7 +202,9 @@ fn a_whole_session_hide_then_reveal_then_copy() {
             Tone::Good,
             vec![
                 "Found a note: Lossless (pixel LSB), 1 bit(s) per sample, AES-256-GCM (standard)"
-                    .to_string()
+                    .to_string(),
+                // Twelve characters: nothing to gain, so Auto stored it plain.
+                "Stored uncompressed".to_string(),
             ]
         )
     );
@@ -442,17 +444,112 @@ fn the_capacity_estimate_tracks_the_form() {
     s.send(Message::Mode(Mode::Meta));
     assert_eq!(s.app.capacity(), None, "container mode has no limit");
 
-    std::fs::write(s.path("blob.bin"), vec![0u8; 5000]).unwrap();
+    // A file note: its name counts, and so does what compression does to it.
+    let noise: Vec<u8> = {
+        let mut x = 0x9E37_79B9_u32;
+        (0..5000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x >> 24) as u8
+            })
+            .collect()
+    };
+    std::fs::write(s.path("blob.bin"), &noise).unwrap();
+    let base = katydid_core::overhead(Cipher::None) as u64 + "blob.bin".len() as u64;
     s.send(Message::NoteInput(NoteInput::File));
     s.send(Message::NoteFile(s.path("blob.bin").display().to_string()));
     assert_eq!(
         s.app.estimated_bytes(),
-        katydid_core::overhead(Cipher::None) as u64 + 5000
+        base + 5000,
+        "noise does not compress"
     );
     s.send(Message::NoteFile(s.path("nope.bin").display().to_string()));
     assert_eq!(
         s.app.estimated_bytes(),
-        katydid_core::overhead(Cipher::None) as u64
+        katydid_core::overhead(Cipher::None) as u64 + "nope.bin".len() as u64,
+        "an unreadable file contributes only its name"
+    );
+}
+
+#[test]
+fn the_estimate_uses_the_compressed_size_and_follows_the_algorithm() {
+    let mut s = Session::new();
+    s.pick_cover();
+    s.send(Message::Cipher(Cipher::None));
+    let overhead = katydid_core::overhead(Cipher::None) as u64;
+    let prose = "It was the best of times, it was the worst of times. ".repeat(40);
+    s.type_note(&prose);
+
+    // Auto: far below the raw size, and exactly what hiding then reports.
+    let (used, raw, packed) = s.app.packing().expect("text is measured as it is typed");
+    assert_eq!(raw, prose.len() as u64);
+    assert!(packed * 4 < raw, "{packed} of {raw}");
+    assert_ne!(used, Compression::None);
+    assert_eq!(s.app.estimated_bytes(), overhead + packed);
+    s.hide_ok();
+    let (_, lines) = s.hide_lines();
+    assert!(
+        lines[1].starts_with(&format!("Used {} of 28800 bytes", overhead + packed)),
+        "{lines:?}"
+    );
+    assert!(
+        lines[2].starts_with("Note: 2120 bytes, ") && lines[2].ends_with("% smaller)"),
+        "{lines:?}"
+    );
+
+    // Each choice changes the estimate; None is the raw size.
+    s.send(Message::Compression(Compression::None));
+    assert_eq!(s.app.packing(), Some((Compression::None, raw, raw)));
+    assert_eq!(s.app.estimated_bytes(), overhead + raw);
+    for algorithm in [Compression::Deflate, Compression::Zstd, Compression::Brotli] {
+        s.send(Message::Compression(algorithm));
+        let (used, _, len) = s.app.packing().unwrap();
+        assert_eq!(used, algorithm);
+        assert!(
+            len >= packed,
+            "auto picked the smallest: {algorithm:?} gave {len}"
+        );
+        assert_eq!(s.app.options().compression, algorithm);
+    }
+
+    // A file is measured by a job, and a result for a stale form is dropped.
+    std::fs::write(s.path("prose.txt"), &prose).unwrap();
+    s.send(Message::Compression(Compression::Brotli));
+    s.send(Message::NoteInput(NoteInput::File));
+    assert_eq!(s.app.packing(), None, "no file chosen yet");
+    s.send(Message::NoteFile(s.path("prose.txt").display().to_string()));
+    let (used, raw, len) = s.app.packing().expect("the file was measured");
+    assert_eq!((used, raw), (Compression::Brotli, prose.len() as u64));
+    assert_eq!(
+        s.app.estimated_bytes(),
+        overhead + "prose.txt".len() as u64 + len
+    );
+
+    let stale = Job::Measure {
+        path: s.path("prose.txt"),
+        compression: Compression::Zstd,
+    }
+    .run();
+    s.send(stale);
+    assert_eq!(
+        s.app.packing().unwrap().0,
+        Compression::Brotli,
+        "a zstd result must not replace the brotli one"
+    );
+
+    // And the reveal side says what it found.
+    s.send(Message::Replace);
+    s.hide_ok();
+    s.send(Message::Image(s.path("cover.webp").display().to_string()));
+    s.send(Message::Reveal);
+    assert!(
+        s.reveal_lines()
+            .1
+            .contains(&"Compressed with Brotli".to_string()),
+        "{:?}",
+        s.reveal_lines()
     );
 }
 
@@ -472,7 +569,7 @@ fn a_hidden_file_is_revealed_and_saved_through_the_dialog() {
     s.send(Message::Reveal);
     let (_, lines) = s.reveal_lines();
     assert!(
-        lines[1].starts_with("It is a file: plans.txt (9 bytes)"),
+        lines[2].starts_with("It is a file: plans.txt (9 bytes)"),
         "{lines:?}"
     );
     s.send(Message::CopyNote);
@@ -835,8 +932,23 @@ fn browse_buttons_open_dialogs_and_a_session_runs_through_real_clicks() {
 fn an_overfull_note_turns_the_meter_into_a_warning() {
     let mut s = Session::new();
     s.pick_cover();
+    // Thirty thousand of one letter compress to almost nothing: the meter
+    // must not cry wolf over a note that will fit.
     s.type_note(&"x".repeat(30_000));
+    assert!(s.app.estimated_bytes() < 200, "{}", s.app.estimated_bytes());
+    let (used, raw, packed) = s.app.packing().unwrap();
+    assert_eq!(raw, 30_000);
+    assert!(packed < 100, "{packed}");
+    // The form says what will happen, next to the control that decides it.
+    assert!(shows(
+        &s,
+        &format!("30,000 bytes, {} after {used}", view::grouped(packed))
+    ));
+
+    // With compression off the same note really is too big, and says so.
+    s.send(Message::Compression(Compression::None));
     assert!(shows(&s, "about 30,072 of 28,800 bytes (1,272 too many)"));
+    assert!(shows(&s, "30,000 bytes, stored uncompressed"));
     s.send(Message::Mode(Mode::Meta));
     assert!(shows(
         &s,

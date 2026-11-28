@@ -30,11 +30,15 @@ ravif = "0.13"
 rgb = "0.8"
 
 # Framing: integrity for unencrypted notes, error correction for lossy carriers,
-# compression to stretch small capacities.
+# and the three compression algorithms a note can be stored in.
 crc32fast = "1"
 reed-solomon = "0.2"
 flate2 = "1"
+zstd = "0.13"
+brotli = "8"
 thiserror = "2"
 
 [dev-dependencies]
 tempfile = "3"
+crc32fast = "1"
+flate2 = "1"

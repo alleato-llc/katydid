@@ -27,6 +27,7 @@
 
 pub mod carrier;
 pub mod codec;
+pub mod compress;
 pub mod crypto;
 pub mod ecc;
 pub mod error;
@@ -38,6 +39,7 @@ use image::RgbaImage;
 
 pub use carrier::Mode;
 pub use codec::Format;
+pub use compress::Compression;
 pub use crypto::{Cipher, KdfCost};
 pub use error::{Error, Result};
 pub use note::{Note, NoteKind};
@@ -63,6 +65,8 @@ pub struct HideOptions {
     pub cipher: Cipher,
     /// Argon2id cost for the cipher key.
     pub kdf: KdfCost,
+    /// How the note's content is compressed before it is encrypted.
+    pub compression: Compression,
     /// `lsb`: low bits used per color sample (1 or 2).
     pub lsb_bits: u8,
     /// Lossy quality, 1 to 100. `robust` starts here and raises it only if
@@ -81,6 +85,7 @@ impl Default for HideOptions {
             mode: Mode::Lsb,
             cipher: Cipher::Aes256Gcm,
             kdf: KdfCost::STANDARD,
+            compression: Compression::Auto,
             lsb_bits: 1,
             quality: DEFAULT_QUALITY,
             strength: 1,
@@ -101,6 +106,12 @@ pub struct HideReport {
     pub width: u32,
     /// Image height in pixels.
     pub height: u32,
+    /// The compression the note is stored in (never `Auto`: the one chosen).
+    pub compression: Compression,
+    /// Size of the note's content as given.
+    pub note_bytes: usize,
+    /// Size of the content after compression, before encryption and framing.
+    pub packed_bytes: usize,
     /// Bytes embedded (the note after compression, encryption and framing).
     pub embedded_bytes: usize,
     /// Bytes the cover could carry in this mode; `None` for `meta`, which has
@@ -115,6 +126,31 @@ pub struct HideReport {
     /// Whether the pixels were re-encoded (`false` only when `meta` attached
     /// to a cover already in the output format).
     pub reencoded: bool,
+}
+
+impl HideReport {
+    /// What compression did, as a sentence fragment for a status line:
+    /// `300 bytes, 112 after Brotli (63% smaller)`. Every frontend prints
+    /// this, so the wording lives here.
+    pub fn compression_summary(&self) -> String {
+        let (before, after) = (self.note_bytes, self.packed_bytes);
+        if self.compression == Compression::None {
+            return format!("{before} bytes, stored uncompressed");
+        }
+        let name = self.compression.label();
+        if after < before {
+            // Rounded down, so "100% smaller" can never be claimed.
+            let saved = (before - after) * 100 / before;
+            format!("{before} bytes, {after} after {name} ({saved}% smaller)")
+        } else if after == before {
+            format!("{before} bytes, {after} after {name} (no saving)")
+        } else {
+            format!(
+                "{before} bytes, {after} after {name} ({} bytes larger)",
+                after - before
+            )
+        }
+    }
 }
 
 /// The result of [`hide`].
@@ -133,6 +169,8 @@ pub struct Revealed {
     pub note: Note,
     /// The cipher it was protected with.
     pub cipher: Cipher,
+    /// The compression it was stored in.
+    pub compression: Compression,
     /// The carrier it was found in.
     pub mode: Mode,
     /// Carrier detail: LSB bits per sample or robust strength.
@@ -161,13 +199,17 @@ pub fn hide(cover: &[u8], note: &Note, password: &[u8], opts: &HideOptions) -> R
         }
         _ => {}
     }
-    let frame = note::seal_frame(note, opts.cipher, password, opts.kdf)?;
+    let (frame, packing) =
+        note::seal_frame(note, opts.cipher, password, opts.kdf, opts.compression)?;
     let key = StegoKey::derive(password)?;
 
     let mut report = HideReport {
         format: opts.format,
         mode: opts.mode,
         cipher: opts.cipher,
+        compression: packing.compression,
+        note_bytes: packing.original_bytes,
+        packed_bytes: packing.packed_bytes,
         width: 0,
         height: 0,
         embedded_bytes: frame.len(),
@@ -283,10 +325,11 @@ fn hide_robust(
 pub fn reveal(stego: &[u8], password: &[u8]) -> Result<Revealed> {
     let key = StegoKey::derive(password)?;
     let (frame, mode, detail) = locate(stego, &key)?;
-    let (note, cipher) = note::open_frame(&frame, password)?;
+    let (note, cipher, compression) = note::open_frame(&frame, password)?;
     Ok(Revealed {
         note,
         cipher,
+        compression,
         mode,
         detail,
     })

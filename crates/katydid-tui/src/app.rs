@@ -5,6 +5,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use katydid_core::files::{self, HideRequest, NoteSource};
+use katydid_core::Compression;
 use katydid_core::{
     Cipher, CoverInfo, Format, HideOptions, HideReport, KdfCost, Mode, NoteKind, Revealed,
 };
@@ -48,6 +49,7 @@ pub enum FieldId {
     Cipher,
     Password,
     Kdf,
+    Compression,
     Bits,
     Quality,
     Strength,
@@ -233,6 +235,13 @@ impl App {
                 "How expensive each password guess is: light 19 MiB, standard 64 MiB, strong 256 MiB.",
                 KdfCost::PRESETS.iter().map(|(n, _)| n.to_string()).collect(),
                 1,
+            ),
+            Field::choice(
+                FieldId::Compression,
+                "Compression",
+                "Shrinks the note before encrypting it. Auto tries every algorithm and keeps the smallest.",
+                Compression::ALL.iter().map(|c| c.label().to_string()).collect(),
+                0,
             ),
             Field::choice(FieldId::Bits, "Bits per sample", "Low bits used per color value. 2 doubles capacity and is a little more visible.", strings(&["1", "2"]), 0),
             Field::choice(
@@ -475,6 +484,7 @@ impl App {
             mode: self.mode(),
             cipher: self.cipher(),
             kdf: KdfCost::PRESETS[self.field(FieldId::Kdf).index()].1,
+            compression: Compression::ALL[self.field(FieldId::Compression).index()],
             lsb_bits: self.value(FieldId::Bits).parse().unwrap_or(1),
             quality: self
                 .value(FieldId::Quality)
@@ -642,6 +652,10 @@ fn describe(outcome: Outcome) -> Output {
                     None => format!("Embedded {} bytes", report.embedded_bytes),
                 },
             );
+            line(
+                Tone::Plain,
+                format!("Note: {}", report.compression_summary()),
+            );
             if let Some(quality) = report.quality {
                 let strength = report
                     .strength
@@ -672,6 +686,7 @@ fn describe(outcome: Outcome) -> Output {
                 Tone::Good,
                 format!("Found a note: {}{detail}, {}", found.mode, found.cipher),
             );
+            line(Tone::Plain, format!("Compression: {}", found.compression));
             if let Some(path) = &saved {
                 line(
                     Tone::Good,

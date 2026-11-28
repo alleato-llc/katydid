@@ -641,8 +641,159 @@ fn reveal_json_carries_the_text_and_escapes_it() {
     let out = run(dir.path(), &["reveal", "cover.webp", "--json"]);
     assert_eq!(
         text(&ok(&out).stdout).trim_end(),
-        r#"{"mode":"lsb","cipher":"none","bytes":14,"kind":"text","text":"say \"hi\"\n\ttab\\"}"#
+        r#"{"mode":"lsb","cipher":"none","compression":"none","bytes":14,"kind":"text","text":"say \"hi\"\n\ttab\\"}"#
     );
+}
+
+#[test]
+fn compression_is_chosen_reported_and_read_back() {
+    let dir = workdir();
+    let prose = "It was the best of times, it was the worst of times. ".repeat(40);
+    std::fs::write(dir.path().join("prose.txt"), &prose).unwrap();
+
+    let mut embedded = std::collections::BTreeMap::new();
+    for choice in ["auto", "none", "deflate", "zstd", "brotli"] {
+        let out = run(
+            dir.path(),
+            &[
+                "hide",
+                "cover.png",
+                "-f",
+                "prose.txt",
+                "-c",
+                "none",
+                "--compress",
+                choice,
+                "--force",
+                "--json",
+            ],
+        );
+        let json = text(&ok(&out).stdout);
+        let field = |name: &str| -> String {
+            let start = json
+                .find(&format!("\"{name}\":"))
+                .unwrap_or_else(|| panic!("no {name} in {json}"))
+                + name.len()
+                + 3;
+            json[start..]
+                .split([',', '}'])
+                .next()
+                .unwrap()
+                .trim_matches('"')
+                .to_string()
+        };
+        assert_eq!(field("note_bytes"), prose.len().to_string(), "{choice}");
+        let used = field("compression");
+        if choice == "auto" {
+            assert!(
+                ["deflate", "zstd", "brotli"].contains(&used.as_str()),
+                "auto picked {used}"
+            );
+        } else {
+            assert_eq!(used, choice, "an explicit choice is used as asked");
+        }
+        embedded.insert(choice, field("embedded_bytes").parse::<usize>().unwrap());
+
+        // Reveal needs no flag and says what it found.
+        std::fs::remove_file(dir.path().join("prose.txt")).unwrap();
+        let out = run(dir.path(), &["reveal", "cover.webp"]);
+        ok(&out);
+        assert!(
+            text(&out.stderr).contains(&format!("compression {used}")),
+            "{}",
+            text(&out.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("prose.txt")).unwrap(),
+            prose,
+            "{choice}"
+        );
+    }
+    let smallest = *embedded.values().min().unwrap();
+    assert_eq!(
+        embedded["auto"], smallest,
+        "auto is never beaten: {embedded:?}"
+    );
+    assert!(embedded["none"] > 4 * smallest, "{embedded:?}");
+}
+
+#[test]
+fn the_human_report_says_what_compression_did() {
+    let dir = workdir();
+    let prose = "It was the best of times, it was the worst of times. ".repeat(40);
+    let out = run(
+        dir.path(),
+        &[
+            "hide",
+            "cover.png",
+            "-t",
+            &prose,
+            "-c",
+            "none",
+            "--compress",
+            "brotli",
+        ],
+    );
+    let err = text(&ok(&out).stderr);
+    assert!(
+        err.contains("note: 2120 bytes, ")
+            && err.contains(" after Brotli (")
+            && err.contains("% smaller)"),
+        "{err}"
+    );
+
+    let out = run(
+        dir.path(),
+        &[
+            "hide",
+            "cover.png",
+            "-t",
+            "hi",
+            "-c",
+            "none",
+            "--compress",
+            "none",
+            "--force",
+        ],
+    );
+    assert!(text(&ok(&out).stderr).contains("note: 2 bytes, stored uncompressed"));
+
+    // Asked for an algorithm that cannot help: done as asked, cost shown.
+    let out = run(
+        dir.path(),
+        &[
+            "hide",
+            "cover.png",
+            "-t",
+            "hi",
+            "-c",
+            "none",
+            "--compress",
+            "zstd",
+            "--force",
+        ],
+    );
+    let err = text(&ok(&out).stderr);
+    assert!(
+        err.contains("after Zstandard (") && err.contains("bytes larger)"),
+        "{err}"
+    );
+
+    let out = run(
+        dir.path(),
+        &[
+            "hide",
+            "cover.png",
+            "-t",
+            "x",
+            "-c",
+            "none",
+            "--compress",
+            "lzma",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("auto, none, deflate, zstd, brotli"));
 }
 
 #[test]
@@ -684,6 +835,11 @@ fn list_names_everything_the_parsers_accept() {
         "light",
         "standard",
         "strong",
+        "auto",
+        "deflate",
+        "zstd",
+        "brotli",
+        "Zstandard",
     ] {
         assert!(listing.contains(word), "missing {word}");
     }

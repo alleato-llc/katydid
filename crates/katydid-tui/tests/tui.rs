@@ -230,6 +230,8 @@ fn focus_wraps_and_skips_hidden_fields() {
 
     focus(&mut app, FieldId::Kdf);
     press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focused().id, FieldId::Compression);
+    press(&mut app, KeyCode::Tab);
     assert_eq!(app.focused().id, FieldId::Bits);
     press(&mut app, KeyCode::Tab);
     assert_eq!(
@@ -429,6 +431,53 @@ fn a_hidden_file_is_saved_beside_the_image_under_its_own_name() {
     assert_eq!(
         std::fs::read(dir.path().join("copy.txt")).unwrap(),
         b"the plans"
+    );
+}
+
+#[test]
+fn compression_is_a_choice_and_its_effect_is_reported() {
+    let dir = workdir();
+    let prose = "It was the best of times, it was the worst of times. ".repeat(40);
+    let mut app = App::new();
+    assert_eq!(app.value(FieldId::Compression), "Auto (smallest)");
+    assert!(screen(&app).contains("Compression"));
+
+    fill(&mut app, FieldId::Cover, &path(dir.path(), "cover.png"));
+    fill(&mut app, FieldId::NoteText, &prose);
+    choose(&mut app, FieldId::Cipher, "None");
+    choose(&mut app, FieldId::Compression, "Brotli");
+    run(&mut app);
+    assert_eq!(headline(&app).0, Tone::Good, "{:?}", headline(&app));
+    let lines: Vec<String> = app.output().lines.iter().map(|(_, l)| l.clone()).collect();
+    let note = lines
+        .iter()
+        .find(|l| l.starts_with("Note: "))
+        .expect("a compression line");
+    assert!(
+        note.starts_with("Note: 2120 bytes, ")
+            && note.contains("after Brotli")
+            && note.ends_with("% smaller)"),
+        "{note}"
+    );
+
+    press(&mut app, KeyCode::F(2));
+    fill(&mut app, FieldId::Image, &path(dir.path(), "cover.webp"));
+    run(&mut app);
+    assert!(
+        screen(&app).contains("Compression: Brotli"),
+        "{}",
+        screen(&app)
+    );
+
+    // Turned off, it says so, and the same note takes far more room.
+    press(&mut app, KeyCode::F(1));
+    choose(&mut app, FieldId::Compression, "None");
+    choose(&mut app, FieldId::Overwrite, "Yes");
+    run(&mut app);
+    assert!(
+        screen(&app).contains("Note: 2120 bytes, stored uncompressed"),
+        "{}",
+        screen(&app)
     );
 }
 

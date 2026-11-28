@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use iced::widget::text_editor;
 use katydid_core::files::{self, HideRequest, NoteSource};
+use katydid_core::Compression;
 use katydid_core::{
     Cipher, CoverInfo, Format, HideOptions, HideReport, KdfCost, Mode, NoteKind, Revealed,
 };
@@ -28,6 +29,10 @@ pub fn theme_names() -> Vec<&'static str> {
         .chain(builtin_themes().iter().map(|(name, _, _)| *name))
         .collect()
 }
+
+/// Longest note text that is recompressed on every edit to keep the capacity
+/// meter exact. Past this the meter falls back to the uncompressed size.
+const MEASURE_INLINE_LIMIT: usize = 256 * 1024;
 
 /// The two screens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +148,9 @@ pub enum Message {
     Mode(Mode),
     Cipher(Cipher),
     Cost(CostChoice),
+    Compression(Compression),
+    /// A note file's compressed size was measured, for the capacity meter.
+    Measured(PathBuf, Compression, Option<(Compression, usize)>),
     Bits(u8),
     Quality(f32),
     Strength(u8),
@@ -193,6 +201,11 @@ pub enum Job {
         tab: Tab,
         path: PathBuf,
     },
+    /// Compress a note file to learn the size it would be stored at.
+    Measure {
+        path: PathBuf,
+        compression: Compression,
+    },
 }
 
 impl Job {
@@ -216,6 +229,12 @@ impl Job {
                     .map_err(|e| e.to_string()),
             ),
             Job::Load { tab, path } => Message::Loaded(tab, load(&path).map(Arc::new)),
+            Job::Measure { path, compression } => {
+                let measured = std::fs::read(&path)
+                    .ok()
+                    .map(|data| katydid_core::compress::packed_len(&data, compression));
+                Message::Measured(path, compression, measured)
+            }
         }
     }
 }
@@ -274,6 +293,11 @@ pub struct App {
     pub mode: Mode,
     pub cipher: Cipher,
     pub cost: CostChoice,
+    pub compression: Compression,
+    /// The algorithm the current note would be stored in and its size after
+    /// compression, when that has been worked out. `None` falls back to the
+    /// uncompressed size.
+    packed: Option<(Compression, usize)>,
     pub bits: u8,
     pub quality: u8,
     pub strength: u8,
@@ -330,6 +354,8 @@ impl App {
             mode: defaults.mode,
             cipher: defaults.cipher,
             cost: CostChoice(1),
+            compression: defaults.compression,
+            packed: None,
             bits: defaults.lsb_bits,
             quality: defaults.quality,
             strength: defaults.strength,
@@ -394,6 +420,7 @@ impl App {
             mode: self.mode,
             cipher: self.cipher,
             kdf: self.cost.cost(),
+            compression: self.compression,
             lsb_bits: self.bits,
             quality: self.quality,
             strength: self.strength,
@@ -406,15 +433,63 @@ impl App {
             || (self.mode == Mode::Meta && !self.format.codec().has_lossless())
     }
 
-    /// An upper estimate of the bytes the note will occupy: its size plus
-    /// framing and cipher overhead. Upper, because notes are compressed when
-    /// that helps and the estimate ignores it.
+    /// The bytes the note will occupy: its content after compression, plus
+    /// its file name, framing and cipher overhead. Exact once the compressed
+    /// size is known; until a note file has been measured (or for text too
+    /// long to compress on every keystroke) it uses the uncompressed size,
+    /// which can only overestimate.
     pub fn estimated_bytes(&self) -> u64 {
-        let content = match self.note_input {
-            NoteInput::Text => self.note_text.text().trim_end_matches('\n').len() as u64,
-            NoteInput::File => self.note_file_len.unwrap_or(0),
+        let (raw, name) = match self.note_input {
+            NoteInput::Text => (self.note_text_trimmed().len() as u64, 0),
+            NoteInput::File => {
+                let name = expand(&self.note_file)
+                    .file_name()
+                    .map_or(0, |n| n.len().min(255));
+                (self.note_file_len.unwrap_or(0), name as u64)
+            }
         };
-        content + katydid_core::overhead(self.cipher) as u64
+        let content = self.packed.map_or(raw, |(_, len)| len as u64);
+        content + name + katydid_core::overhead(self.cipher) as u64
+    }
+
+    /// What compression will do to the current note, if known: the algorithm
+    /// and the content's size before and after.
+    pub fn packing(&self) -> Option<(Compression, u64, u64)> {
+        let raw = match self.note_input {
+            NoteInput::Text => self.note_text_trimmed().len() as u64,
+            NoteInput::File => self.note_file_len?,
+        };
+        let (used, len) = self.packed?;
+        Some((used, raw, len as u64))
+    }
+
+    /// The note text without the newline the editor always appends.
+    fn note_text_trimmed(&self) -> String {
+        let text = self.note_text.text();
+        text.strip_suffix('\n').unwrap_or(&text).to_string()
+    }
+
+    /// Recompute what compression will do to the note. Text is compressed
+    /// here and now; a file is measured off the UI thread.
+    fn remeasure(&mut self) -> Vec<Effect> {
+        self.packed = None;
+        match self.note_input {
+            NoteInput::Text => {
+                let text = self.note_text_trimmed();
+                if text.len() <= MEASURE_INLINE_LIMIT {
+                    self.packed = Some(katydid_core::compress::packed_len(
+                        text.as_bytes(),
+                        self.compression,
+                    ));
+                }
+                Vec::new()
+            }
+            NoteInput::File if self.note_file_len.is_some() => vec![Effect::Job(Job::Measure {
+                path: expand(&self.note_file),
+                compression: self.compression,
+            })],
+            NoteInput::File => Vec::new(),
+        }
     }
 
     /// Capacity of the loaded cover under the current options. `None` when
@@ -464,12 +539,22 @@ impl App {
                     return self.set_cover(path.display().to_string());
                 }
             }
-            Message::NoteInput(kind) => self.note_input = kind,
-            Message::NoteEdit(action) => self.note_text.perform(action),
-            Message::NoteFile(path) => self.set_note_file(path),
+            Message::NoteInput(kind) => {
+                self.note_input = kind;
+                return self.remeasure();
+            }
+            Message::NoteEdit(action) => {
+                self.note_text.perform(action);
+                return self.remeasure();
+            }
+            Message::NoteFile(path) => {
+                self.set_note_file(path);
+                return self.remeasure();
+            }
             Message::BrowseNoteFile => {
                 if let Some(path) = self.dialogs.open("Choose a file to hide") {
                     self.set_note_file(path.display().to_string());
+                    return self.remeasure();
                 }
             }
             Message::Format(format) => {
@@ -496,6 +581,20 @@ impl App {
             }
             Message::Cipher(cipher) => self.cipher = cipher,
             Message::Cost(cost) => self.cost = cost,
+            Message::Compression(compression) => {
+                self.compression = compression;
+                return self.remeasure();
+            }
+            Message::Measured(path, compression, measured) => {
+                // Only if it still describes the form: the file or the
+                // algorithm may have changed while it was being compressed.
+                let current = self.note_input == NoteInput::File
+                    && compression == self.compression
+                    && expand(&self.note_file) == path;
+                if current {
+                    self.packed = measured;
+                }
+            }
             Message::Bits(bits) => self.bits = bits.clamp(1, katydid_core::MAX_LSB_BITS),
             Message::Quality(quality) => self.quality = quality.round().clamp(1.0, 100.0) as u8,
             Message::Strength(strength) => {
@@ -768,6 +867,7 @@ fn hide_feedback(done: &HideDone) -> Feedback {
             report.embedded_bytes, report.mode, report.cipher
         ),
     });
+    lines.push(format!("Note: {}", report.compression_summary()));
     if let Some(quality) = report.quality {
         let strength = report
             .strength
@@ -797,6 +897,10 @@ fn reveal_feedback(found: &Revealed) -> Feedback {
         "Found a note: {}{detail}, {}",
         found.mode, found.cipher
     )];
+    lines.push(match found.compression {
+        Compression::None => "Stored uncompressed".to_string(),
+        used => format!("Compressed with {used}"),
+    });
     if let NoteKind::File { name } = &found.note.kind {
         lines.push(format!(
             "It is a file: {name} ({} bytes). Use Save as\u{2026} to keep it.",

@@ -124,7 +124,7 @@ fn main() -> iced::Result {
         // rime's icon glyphs render as tofu without their font.
         .font(rime::icons::FONT_BYTES)
         .window(native::window_settings(
-            iced::Size::new(1080.0, 760.0),
+            iced::Size::new(1080.0, 820.0),
             plain,
         ))
         .run()
