@@ -20,6 +20,8 @@ const { title, description } = Astro.props;
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- iOS takes no SVG for the home screen; scripts/icon.sh renders this. -->
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <script is:inline>
       // Resolve the theme before first paint: a stored choice wins, otherwise
       // follow the system and keep following it until the user picks.
@@ -39,7 +41,7 @@ const { title, description } = Astro.props;
   <body>
     <header class="site">
       <div class="wrap">
-        <a class="wordmark" href="/">katydid<span class="fin">·</span>🍃</a>
+        <a class="wordmark" href="/"><img class="mark" src="/favicon.svg" alt="" width="24" height="24" />katydid</a>
         <nav>
           <a href="/#frontends">Frontends</a>
           <a href="/#modes">Modes</a>

@@ -93,14 +93,19 @@ header.site .wrap {
 }
 
 .wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
   font-weight: 650;
   color: var(--text);
   letter-spacing: 0.01em;
 }
 
-.wordmark .fin {
-  color: var(--gold);
-  margin: 0 0.15rem;
+/* The app's icon (public/favicon.svg), the same file the GUI embeds. */
+.wordmark .mark {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 5px;
 }
 
 .wordmark:hover {

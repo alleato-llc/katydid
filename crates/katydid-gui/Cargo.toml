@@ -23,15 +23,21 @@ image = { version = "0.25", default-features = false }
 zeroize = { workspace = true }
 # PNG writer for the env-gated screenshot harness (src/shot.rs).
 png = "0.17"
+# Draws the app icon from the landing page's SVG (src/icon.rs).
+resvg = "0.45"
 
 # The frosted window background on macOS (an NSVisualEffectView behind the
 # content). iced can make a window transparent but has no API for the
 # material; `window-vibrancy` creates the view. It puts it in front of a
 # GPU-drawn window's content, though, so `native.rs` moves it behind with two
-# AppKit messages, sent through `objc2`: the crate's one unsafe function.
+# AppKit messages, sent through `objc2`: one of the crate's two unsafe
+# functions. The other sets the Dock icon, through `objc2-app-kit`'s typed
+# bindings, which mark that one setter unsafe.
 [target.'cfg(target_os = "macos")'.dependencies]
 window-vibrancy = "0.6"
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
 raw-window-handle = "0.6"
 
 [dev-dependencies]

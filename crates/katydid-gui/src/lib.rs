@@ -9,11 +9,12 @@
 //! and no file dialog. `main.rs` is the adapter that turns effects into iced
 //! tasks.
 
-// Denied, not forbidden: `native::send_material_behind` is the one place it
-// is allowed, and says why.
+// Denied, not forbidden: `native::send_material_behind` and
+// `native::set_dock_icon` are the two places it is allowed, and say why.
 #![deny(unsafe_code)]
 
 pub mod app;
+pub mod icon;
 pub mod native;
 pub mod shot;
 pub mod view;

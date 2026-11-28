@@ -29,6 +29,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
         // The traffic lights float over the header's left end.
         header = header.push(Space::new().width(native::TRAFFIC_LIGHTS));
     }
+    // The app's icon beside its name, as the landing page shows it.
+    if let Some(mark) = crate::icon::mark() {
+        header = header.push(
+            iced::widget::image(mark)
+                .width(crate::icon::MARK)
+                .height(crate::icon::MARK),
+        );
+    }
     let header = header
         .push(text("katydid").size(22).color(p.ink))
         .push(text("hide notes in images").size(13).color(p.muted))

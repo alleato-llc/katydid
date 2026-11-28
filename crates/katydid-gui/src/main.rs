@@ -57,17 +57,23 @@ fn boot() -> (App, Task<Message>) {
 
 fn update(app: &mut App, message: Message) -> Task<Message> {
     let effects = app.step(message);
-    Task::batch(effects.into_iter().map(|effect| match effect {
-        Effect::Job(job) => Task::perform(run(job), |message| message),
-        Effect::Copy(text) => iced::clipboard::write(text),
-        Effect::Shot(event) => match &mut app.shot {
-            Some(shot) => shot::handle(shot, event),
-            None => Task::none(),
-        },
-        Effect::ApplyMaterial(id) => {
-            iced::window::run(id, native::apply_material).map(Message::Material)
+    Task::batch(effects.into_iter().map(|effect| {
+        match effect {
+            Effect::Job(job) => Task::perform(run(job), |message| message),
+            Effect::Copy(text) => iced::clipboard::write(text),
+            Effect::Shot(event) => match &mut app.shot {
+                Some(shot) => shot::handle(shot, event),
+                None => Task::none(),
+            },
+            // The window has opened: the app is running and this callback is on
+            // the main thread, which is what AppKit needs for both.
+            Effect::ApplyMaterial(id) => iced::window::run(id, |window| {
+                native::set_dock_icon();
+                native::apply_material(window)
+            })
+            .map(Message::Material),
+            Effect::DragWindow(id) => iced::window::drag(id),
         }
-        Effect::DragWindow(id) => iced::window::drag(id),
     }))
 }
 

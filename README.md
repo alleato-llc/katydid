@@ -256,6 +256,11 @@ cargo run -p katydid-core --example sample_cover -- target/sample/dusk.png
 `scripts/screenshots.sh` rebuilds the app screenshots from it (used here and
 on the landing page).
 
+The icon (a katydid hiding among leaves) has one source,
+`web/public/favicon.svg`: the landing page serves it, and the desktop app
+embeds it for its header, window and Dock. After changing it, run
+`scripts/icon.sh` to render the PNG copy that iPhones and iPads use.
+
 ## Layout
 
 - `crates/katydid-core`: the engine (`hide`, `reveal`, `remove`, `inspect`), and above
@@ -265,7 +270,8 @@ on the landing page).
 - `crates/katydid-cli`: the `katydid` binary: arguments, a router, one
   handler per subcommand, and an output renderer.
 - `crates/katydid-tui`: the terminal UI (ratatui), run as `katydid tui`.
-- `crates/katydid-gui`: the `katydid-gui` window (iced, on the `rime` kit).
+- `crates/katydid-gui`: the `katydid-gui` window (iced, on the `rime` kit),
+  with the icon drawn from `web/public/favicon.svg`.
 - `crates/katydid-jxl`: the run-time binding to libjxl's encoder.
 - `crates/katydid-fixtures`: test-only helpers shared by the crates above.
 - `web`: the landing page (Astro). `cd web && npm install && npm run dev`.
