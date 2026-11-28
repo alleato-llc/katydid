@@ -55,6 +55,12 @@ pub fn apply_material(window: &dyn window::Window) -> bool {
         Some(NSVisualEffectState::FollowsWindowActiveState),
         None,
     );
+    // The material view is added as a subview, which AppKit draws over its
+    // parent's own layers, and the app's content is one of those layers. So
+    // as it comes, the material covers the whole form.
+    if result.is_ok() {
+        send_material_behind(window);
+    }
     // `KATYDID_NATIVE_LOG=1` reports the outcome: the material is composited
     // by the OS, outside anything the app itself can capture or test.
     if std::env::var_os("KATYDID_NATIVE_LOG").is_some() {
@@ -64,6 +70,51 @@ pub fn apply_material(window: &dyn window::Window) -> bool {
         }
     }
     result.is_ok()
+}
+
+/// Order the material view's layer beneath the layer the app draws into.
+///
+/// The window's view holds two things side by side: the Metal layer wgpu
+/// renders the interface into, and the layer of the visual-effect view just
+/// added. Sibling layers are drawn in order of their `zPosition`, so giving
+/// the material a negative one puts it behind the interface, where a
+/// background belongs.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn send_material_behind(window: &dyn window::Window) {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use raw_window_handle::RawWindowHandle;
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    let view: *mut AnyObject = handle.ns_view.as_ptr().cast();
+    // SAFETY: `ns_view` is the live NSView of a window that is borrowed for
+    // this call, and this runs on the main thread (iced runs window
+    // callbacks there, and `apply_vibrancy` above has just checked it).
+    // Every message is a standard AppKit or Core Animation one sent to the
+    // class that defines it, with the argument and return types it declares;
+    // null is checked before a layer is used.
+    unsafe {
+        let subviews: *mut AnyObject = msg_send![view, subviews];
+        let count: usize = msg_send![subviews, count];
+        for index in 0..count {
+            let subview: *mut AnyObject = msg_send![subviews, objectAtIndex: index];
+            let is_material: bool = msg_send![subview, isKindOfClass: class!(NSVisualEffectView)];
+            if !is_material {
+                continue;
+            }
+            let _: () = msg_send![subview, setWantsLayer: true];
+            let layer: *mut AnyObject = msg_send![subview, layer];
+            if !layer.is_null() {
+                let _: () = msg_send![layer, setZPosition: -1.0f64];
+            }
+        }
+    }
 }
 
 /// No material off macOS.

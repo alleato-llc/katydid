@@ -5,8 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::widget::text_editor;
-use katydid_core::files::{self, HideRequest, NoteSource};
+use katydid_core::files::{
+    self, HideForm, HideRequest, NoteSource, RemoveForm, RemoveRequest, RemoveTarget,
+};
+use katydid_core::report;
 use katydid_core::Compression;
+use katydid_core::MediaType;
+use katydid_core::RemoveReport;
 use katydid_core::{
     Cipher, CoverInfo, Format, HideOptions, HideReport, KdfCost, Mode, NoteKind, Revealed,
 };
@@ -39,6 +44,7 @@ const MEASURE_INLINE_LIMIT: usize = 256 * 1024;
 pub enum Tab {
     Hide,
     Reveal,
+    Remove,
 }
 
 /// Whether the note being hidden is typed text or a file.
@@ -97,6 +103,29 @@ impl std::fmt::Display for CostChoice {
     }
 }
 
+/// What hiding the current note will do to it, worked out ahead of time so
+/// the form can say so.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Measure {
+    /// The algorithm it will be stored in.
+    pub compression: Compression,
+    /// Its content's size after compression.
+    pub packed_bytes: usize,
+    /// What it will be recorded as holding.
+    pub media_type: MediaType,
+}
+
+impl Measure {
+    fn of(data: &[u8], name: Option<&str>, choice: Compression) -> Self {
+        let (compression, packed_bytes) = katydid_core::compress::packed_len(data, choice);
+        Measure {
+            compression,
+            packed_bytes,
+            media_type: MediaType::detect(data, name),
+        }
+    }
+}
+
 /// A decoded image ready to show, with what it can hold.
 #[derive(Debug)]
 pub struct Loaded {
@@ -121,6 +150,14 @@ pub struct HideDone {
     pub report: HideReport,
     pub output: PathBuf,
     pub requested: HideOptions,
+}
+
+/// What a finished removal reports back.
+#[derive(Debug)]
+pub struct RemoveDone {
+    pub report: RemoveReport,
+    pub output: PathBuf,
+    pub in_place: bool,
 }
 
 /// Everything that can happen.
@@ -150,7 +187,7 @@ pub enum Message {
     Cost(CostChoice),
     Compression(Compression),
     /// A note file's compressed size was measured, for the capacity meter.
-    Measured(PathBuf, Compression, Option<(Compression, usize)>),
+    Measured(PathBuf, Compression, Option<Measure>),
     Bits(u8),
     Quality(f32),
     Strength(u8),
@@ -171,6 +208,16 @@ pub enum Message {
     SaveNote,
 
     /// A preview finished decoding for `Tab`'s image field.
+    RemoveImage(String),
+    BrowseRemoveImage,
+    /// Write the cleaned image over the original (`true`) or as a copy.
+    RemoveInPlace(bool),
+    RemoveOutput(String),
+    BrowseRemoveOutput,
+    RemoveReplace,
+    Remove,
+    Removed(Result<Arc<RemoveDone>, String>),
+
     Loaded(Tab, Result<Arc<Loaded>, String>),
     Shot(shot::Event),
 }
@@ -197,6 +244,7 @@ pub enum Job {
         image: PathBuf,
         password: Zeroizing<Vec<u8>>,
     },
+    Remove(Box<RemoveRequest>),
     Load {
         tab: Tab,
         path: PathBuf,
@@ -228,11 +276,23 @@ impl Job {
                     .map(Arc::new)
                     .map_err(|e| e.to_string()),
             ),
+            Job::Remove(request) => Message::Removed(
+                files::remove_file(&request)
+                    .map(|report| {
+                        Arc::new(RemoveDone {
+                            report,
+                            output: request.output.clone(),
+                            in_place: request.in_place,
+                        })
+                    })
+                    .map_err(|e| e.to_string()),
+            ),
             Job::Load { tab, path } => Message::Loaded(tab, load(&path).map(Arc::new)),
             Job::Measure { path, compression } => {
+                let name = path.file_name().and_then(|n| n.to_str());
                 let measured = std::fs::read(&path)
                     .ok()
-                    .map(|data| katydid_core::compress::packed_len(&data, compression));
+                    .map(|data| Measure::of(&data, name, compression));
                 Message::Measured(path, compression, measured)
             }
         }
@@ -294,10 +354,10 @@ pub struct App {
     pub cipher: Cipher,
     pub cost: CostChoice,
     pub compression: Compression,
-    /// The algorithm the current note would be stored in and its size after
-    /// compression, when that has been worked out. `None` falls back to the
-    /// uncompressed size.
-    packed: Option<(Compression, usize)>,
+    /// What hiding will do to the current note (algorithm, compressed size,
+    /// detected type), when that has been worked out. `None` falls back to
+    /// the uncompressed size.
+    packed: Option<Measure>,
     pub bits: u8,
     pub quality: u8,
     pub strength: u8,
@@ -318,6 +378,18 @@ pub struct App {
     pub reveal_feedback: Option<Feedback>,
     pub revealed: Option<Arc<Revealed>>,
     pub image_preview: Option<Preview>,
+
+    pub remove_image: String,
+    pub remove_password: SecretHandle,
+    /// Replace the original instead of writing a copy.
+    pub remove_in_place: bool,
+    /// Where the clean copy goes; blank for the default name.
+    pub remove_output: String,
+    /// An output path the Save dialog confirmed, which may be overwritten.
+    remove_confirmed: Option<PathBuf>,
+    pub remove_replace: bool,
+    pub remove_feedback: Option<Feedback>,
+    pub remove_preview: Option<Preview>,
 
     /// The tab whose job is running, if any.
     pub working: Option<Tab>,
@@ -372,6 +444,14 @@ impl App {
             reveal_feedback: None,
             revealed: None,
             image_preview: None,
+            remove_image: String::new(),
+            remove_password: SecretHandle::new(),
+            remove_in_place: false,
+            remove_output: String::new(),
+            remove_confirmed: None,
+            remove_replace: false,
+            remove_feedback: None,
+            remove_preview: None,
             working: None,
             shot: None,
             dialogs,
@@ -421,6 +501,8 @@ impl App {
             cipher: self.cipher,
             kdf: self.cost.cost(),
             compression: self.compression,
+            // Detected at hide time, the same way the form previews it.
+            media_type: None,
             lsb_bits: self.bits,
             quality: self.quality,
             strength: self.strength,
@@ -448,7 +530,7 @@ impl App {
                 (self.note_file_len.unwrap_or(0), name as u64)
             }
         };
-        let content = self.packed.map_or(raw, |(_, len)| len as u64);
+        let content = self.packed.as_ref().map_or(raw, |m| m.packed_bytes as u64);
         content + name + katydid_core::overhead(self.cipher) as u64
     }
 
@@ -459,8 +541,13 @@ impl App {
             NoteInput::Text => self.note_text_trimmed().len() as u64,
             NoteInput::File => self.note_file_len?,
         };
-        let (used, len) = self.packed?;
-        Some((used, raw, len as u64))
+        let measure = self.packed.as_ref()?;
+        Some((measure.compression, raw, measure.packed_bytes as u64))
+    }
+
+    /// The type the current note will be recorded as, if worked out.
+    pub fn detected_type(&self) -> Option<&MediaType> {
+        self.packed.as_ref().map(|m| &m.media_type)
     }
 
     /// The note text without the newline the editor always appends.
@@ -477,10 +564,7 @@ impl App {
             NoteInput::Text => {
                 let text = self.note_text_trimmed();
                 if text.len() <= MEASURE_INLINE_LIMIT {
-                    self.packed = Some(katydid_core::compress::packed_len(
-                        text.as_bytes(),
-                        self.compression,
-                    ));
+                    self.packed = Some(Measure::of(text.as_bytes(), None, self.compression));
                 }
                 Vec::new()
             }
@@ -644,6 +728,47 @@ impl App {
                 }
             }
             Message::Reveal => return self.start_reveal(),
+
+            Message::RemoveImage(path) => return self.set_remove_image(path),
+            Message::BrowseRemoveImage => {
+                if let Some(path) = self.dialogs.open("Choose an image to remove the note from") {
+                    return self.set_remove_image(path.display().to_string());
+                }
+            }
+            Message::RemoveInPlace(in_place) => self.remove_in_place = in_place,
+            Message::RemoveOutput(path) => {
+                self.remove_output = path;
+                self.remove_confirmed = None;
+            }
+            Message::BrowseRemoveOutput => {
+                let suggested = self
+                    .remove_request()
+                    .map(|r| r.output)
+                    .unwrap_or_else(|_| "clean.webp".into());
+                if let Some(path) = self.dialogs.save("Save the clean image as", &suggested) {
+                    self.remove_output = path.display().to_string();
+                    self.remove_confirmed = Some(path);
+                }
+            }
+            Message::RemoveReplace => self.remove_replace = !self.remove_replace,
+            Message::Remove => return self.start_remove(),
+            Message::Removed(result) => {
+                self.working = None;
+                match result {
+                    Ok(done) => {
+                        self.remove_feedback = Some(Feedback {
+                            tone: Tone::Good,
+                            lines: report::remove_lines(&done.report, &done.output, done.in_place),
+                        });
+                        // An image replaced in place is a different picture
+                        // now, if only by a few bits: show what is on disk.
+                        if done.in_place {
+                            return load_if_file(Tab::Remove, &self.remove_image);
+                        }
+                    }
+                    Err(message) => self.remove_feedback = Some(Feedback::bad(message)),
+                }
+            }
             Message::Revealed(result) => {
                 self.working = None;
                 match result {
@@ -718,6 +843,11 @@ impl App {
                 &mut self.image_preview,
                 &mut self.reveal_feedback,
             ),
+            Tab::Remove => (
+                &self.remove_image,
+                &mut self.remove_preview,
+                &mut self.remove_feedback,
+            ),
         };
         match result {
             Ok(loaded) => {
@@ -742,46 +872,35 @@ impl App {
 
     /// Validate the hide form into a request, or say what is missing.
     pub fn hide_request(&self) -> Result<HideRequest, String> {
-        let cover = required(&self.cover, "Choose a cover image.")?;
-        let options = self.options();
-        katydid_core::check_supported(options.format, options.mode)?;
+        // Everything but the first two checks is the shared layer's: what is
+        // valid, and where the output goes, is decided in one place for all
+        // three frontends.
+        files::required(&self.cover, "Choose a cover image.").map_err(|e| e.to_string())?;
         let note = match self.note_input {
             NoteInput::Text => {
-                // The editor always ends its text with a newline of its own.
-                let text = self.note_text.text();
-                let text = text.strip_suffix('\n').unwrap_or(&text).to_string();
+                let text = self.note_text_trimmed();
+                // A form nicety of the window: an empty editor is far more
+                // likely an oversight than a wish to hide nothing.
                 if text.is_empty() {
                     return Err("Type a note to hide.".into());
                 }
                 NoteSource::Text(text)
             }
-            NoteInput::File => {
-                NoteSource::File(required(&self.note_file, "Choose a file to hide.")?)
-            }
+            NoteInput::File => NoteSource::File(self.note_file.trim().into()),
         };
-        let password = Zeroizing::new(self.hide_password.with_bytes(|bytes| bytes.to_vec()));
-        if options.cipher.needs_password() && password.is_empty() {
-            return Err(format!(
-                "{} needs a password (or set the cipher to None).",
-                options.cipher.label()
-            ));
-        }
-        let output = required(&self.output, "Choose where to save the result.")?;
-        if Format::from_path(&output) != Some(options.format) {
-            return Err(format!(
-                "The output must end in .{} to match the format.",
-                options.format.id()
-            ));
-        }
-        let overwrite = self.replace || self.output_confirmed.as_deref() == Some(output.as_path());
-        Ok(HideRequest {
-            cover,
-            output,
+        // A path the Save dialog confirmed may be replaced without the switch.
+        let confirmed =
+            self.output_confirmed.as_deref() == Some(files::expand(&self.output).as_path());
+        HideForm {
+            cover: self.cover.clone(),
+            output: self.output.clone(),
             note,
-            password,
-            options,
-            overwrite,
-        })
+            password: Zeroizing::new(self.hide_password.with_bytes(|bytes| bytes.to_vec())),
+            options: self.options(),
+            overwrite: self.replace || confirmed,
+        }
+        .plan()
+        .map_err(|e| e.to_string())
     }
 
     fn start_hide(&mut self) -> Vec<Effect> {
@@ -796,6 +915,51 @@ impl App {
             }
             Err(message) => {
                 self.hide_feedback = Some(Feedback::bad(message));
+                Vec::new()
+            }
+        }
+    }
+
+    fn set_remove_image(&mut self, path: String) -> Vec<Effect> {
+        self.remove_image = path;
+        self.remove_preview = None;
+        self.remove_feedback = None;
+        load_if_file(Tab::Remove, &self.remove_image)
+    }
+
+    /// Validate the remove form into a request, or say what is missing.
+    pub fn remove_request(&self) -> Result<RemoveRequest, String> {
+        let target = if self.remove_in_place {
+            RemoveTarget::InPlace
+        } else {
+            RemoveTarget::SaveAs(self.remove_output.clone())
+        };
+        // A path the Save dialog confirmed may be replaced without the switch.
+        let confirmed =
+            self.remove_confirmed.as_deref() == Some(files::expand(&self.remove_output).as_path());
+        RemoveForm {
+            image: self.remove_image.clone(),
+            target,
+            password: Zeroizing::new(self.remove_password.with_bytes(|bytes| bytes.to_vec())),
+            quality: katydid_core::DEFAULT_QUALITY,
+            overwrite: self.remove_replace || confirmed,
+        }
+        .plan()
+        .map_err(|e| e.to_string())
+    }
+
+    fn start_remove(&mut self) -> Vec<Effect> {
+        if self.working.is_some() {
+            return Vec::new();
+        }
+        match self.remove_request() {
+            Ok(request) => {
+                self.working = Some(Tab::Remove);
+                self.remove_feedback = None;
+                vec![Effect::Job(Job::Remove(Box::new(request)))]
+            }
+            Err(message) => {
+                self.remove_feedback = Some(Feedback::bad(message));
                 Vec::new()
             }
         }
@@ -825,9 +989,11 @@ impl App {
         let Some(found) = self.revealed.clone() else {
             return;
         };
+        // A text note is offered a name with its type's extension.
+        let text_name = format!("note.{}", found.media_type.extension().unwrap_or("txt"));
         let name = match &found.note.kind {
             NoteKind::File { name } => name.as_str(),
-            NoteKind::Text => "note.txt",
+            NoteKind::Text => text_name.as_str(),
         };
         let suggested = expand(&self.image).with_file_name(name);
         let Some(path) = self.dialogs.save("Save the note as", &suggested) else {
@@ -835,8 +1001,8 @@ impl App {
         };
         // The Save dialog already asked about replacing an existing file.
         let mut feedback = reveal_feedback(&found);
-        match files::save_note(&found.note, Some(&path), Path::new("."), true) {
-            Ok(saved) => feedback.lines.push(format!("Saved to {}", saved.display())),
+        match files::save_note(&found, Some(&path), Path::new("."), true) {
+            Ok(saved) => feedback.lines.push(report::saved_line(&found, &saved)),
             Err(e) => feedback = Feedback::bad(e.to_string()),
         }
         self.reveal_feedback = Some(feedback);
@@ -854,58 +1020,21 @@ fn load_if_file(tab: Tab, field: &str) -> Vec<Effect> {
     }
 }
 
+// The sentences are the engine's `report` module's, the same ones the CLI
+// and TUI show.
+
 fn hide_feedback(done: &HideDone) -> Feedback {
-    let report = &done.report;
-    let mut lines = vec![format!("Hidden in {}", done.output.display())];
-    lines.push(match report.capacity_bytes {
-        Some(capacity) => format!(
-            "Used {} of {} bytes ({}, {})",
-            report.embedded_bytes, capacity, report.mode, report.cipher
-        ),
-        None => format!(
-            "Embedded {} bytes ({}, {})",
-            report.embedded_bytes, report.mode, report.cipher
-        ),
-    });
-    lines.push(format!("Note: {}", report.compression_summary()));
-    if let Some(quality) = report.quality {
-        let strength = report
-            .strength
-            .map(|s| format!(", strength {s}"))
-            .unwrap_or_default();
-        lines.push(format!("Written at quality {quality}{strength}"));
-    }
-    let raised = report.mode == Mode::Robust
-        && (report.quality != Some(done.requested.quality)
-            || report.strength != Some(done.requested.strength));
-    if raised {
-        lines.push("Quality or strength was raised so the note survives encoding.".into());
-    }
     Feedback {
         tone: Tone::Good,
-        lines,
+        lines: report::hide_lines(&done.report, &done.output, &done.requested),
     }
 }
 
 fn reveal_feedback(found: &Revealed) -> Feedback {
-    let detail = match (found.mode, found.detail) {
-        (Mode::Lsb, Some(bits)) => format!(", {bits} bit(s) per sample"),
-        (Mode::Robust, Some(strength)) => format!(", strength {strength}"),
-        _ => String::new(),
-    };
-    let mut lines = vec![format!(
-        "Found a note: {}{detail}, {}",
-        found.mode, found.cipher
-    )];
-    lines.push(match found.compression {
-        Compression::None => "Stored uncompressed".to_string(),
-        used => format!("Compressed with {used}"),
-    });
-    if let NoteKind::File { name } = &found.note.kind {
-        lines.push(format!(
-            "It is a file: {name} ({} bytes). Use Save as\u{2026} to keep it.",
-            found.note.data.len()
-        ));
+    let mut lines = report::reveal_lines(found);
+    if found.note.file_name().is_some() {
+        // A file is not written until the user says where.
+        lines.push("Use Save as\u{2026} to keep it.".into());
     }
     Feedback {
         tone: Tone::Good,
@@ -914,19 +1043,10 @@ fn reveal_feedback(found: &Revealed) -> Feedback {
 }
 
 fn required(value: &str, missing: &str) -> Result<PathBuf, String> {
-    match value.trim() {
-        "" => Err(missing.to_string()),
-        path => Ok(expand(path)),
-    }
+    files::required(value, missing).map_err(|e| e.to_string())
 }
 
-/// Expand a leading `~/`, since a typed path never went through a shell.
+/// A path as typed in a field; see [`files::expand`].
 pub fn expand(path: &str) -> PathBuf {
-    let path = path.trim();
-    if let Some(rest) = path.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
-    }
-    PathBuf::from(path)
+    files::expand(path)
 }

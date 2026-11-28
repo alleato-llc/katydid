@@ -31,14 +31,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     let header = header
         .push(text("katydid").size(22).color(p.ink))
-        .push(
-            text("hide notes in WebP and AVIF images")
-                .size(13)
-                .color(p.muted),
-        )
+        .push(text("hide notes in images").size(13).color(p.muted))
         .push(Space::new().width(Length::Fill))
         .push(segmented(
-            &[("Hide", Tab::Hide), ("Reveal", Tab::Reveal)],
+            &[
+                ("Hide", Tab::Hide),
+                ("Reveal", Tab::Reveal),
+                ("Remove", Tab::Remove),
+            ],
             app.tab,
             Message::Tab,
         ))
@@ -56,6 +56,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let (form, side) = match app.tab {
         Tab::Hide => (hide_form(app, p), hide_side(app, p)),
         Tab::Reveal => (reveal_form(app, p), reveal_side(app, p)),
+        Tab::Remove => (remove_form(app, p), remove_side(app, p)),
     };
     let body = row![
         container(scrollable(card(form)).spacing(6)).width(Length::FillPortion(5)),
@@ -70,6 +71,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let status = match app.working {
         Some(Tab::Hide) => "Hiding\u{2026}",
         Some(Tab::Reveal) => "Looking for a note\u{2026}",
+        Some(Tab::Remove) => "Removing the note\u{2026}",
         None => "Ready",
     };
     container(column![
@@ -146,7 +148,9 @@ fn hide_form(app: &App, p: Palette) -> Column<'_, Message> {
     // What compression will do to the note as it stands, beside the control
     // that decides it, so the choice has a visible consequence.
     let packing = match app.packing() {
-        Some((Compression::None, raw, _)) => format!("{} bytes, stored uncompressed", grouped(raw)),
+        Some((Compression::None, raw, _)) => {
+            format!("{} bytes, stored uncompressed", grouped(raw))
+        }
         Some((used, raw, packed)) if packed < raw => {
             format!("{} bytes, {} after {used}", grouped(raw), grouped(packed))
         }
@@ -159,6 +163,13 @@ fn hide_form(app: &App, p: Palette) -> Column<'_, Message> {
         }
         None => String::new(),
     };
+    // And what it will be recorded as holding, once there is something to look at.
+    let detected = match (app.detected_type(), app.packing()) {
+        (Some(media_type), Some((_, raw, _))) if raw > 0 => {
+            format!("Detected: {}", media_type.label())
+        }
+        _ => String::new(),
+    };
     let compression = row![
         labeled(
             "Compression",
@@ -169,9 +180,15 @@ fn hide_form(app: &App, p: Palette) -> Column<'_, Message> {
             )
             .width(Length::Fill),
         ),
-        container(text(packing).size(12).color(p.muted))
-            .width(Length::Fill)
-            .padding(iced::Padding::default().top(20)),
+        container(
+            column![
+                text(detected).size(12).color(p.ink),
+                text(packing).size(12).color(p.muted),
+            ]
+            .spacing(2),
+        )
+        .width(Length::Fill)
+        .padding(iced::Padding::default().top(18)),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
@@ -221,11 +238,9 @@ fn hide_form(app: &App, p: Palette) -> Column<'_, Message> {
         row![
             labeled(
                 "Format",
-                row![segmented(
-                    &[("WebP", Format::WebP), ("AVIF", Format::Avif)],
-                    app.format,
-                    Message::Format
-                )]
+                // A popup, not a segmented control: with five or six formats
+                // the segments no longer fit beside the Mode menu.
+                select(Format::writable(), Some(app.format), Message::Format).width(Length::Fill)
             ),
             labeled(
                 "Mode",
@@ -402,6 +417,103 @@ fn reveal_form(app: &App, p: Palette) -> Column<'_, Message> {
         form = form.push(actions);
     }
     form
+}
+
+fn remove_form(app: &App, p: Palette) -> Column<'_, Message> {
+    let busy = app.working.is_some();
+    // Destructive, so it wears the danger style: the note cannot be
+    // brought back, and in place neither can the file as it was.
+    let action = button::danger(
+        if app.working == Some(Tab::Remove) {
+            "Removing\u{2026}"
+        } else {
+            "Remove note"
+        },
+        Message::Remove,
+    )
+    .on_press_maybe((!busy).then_some(Message::Remove));
+
+    let mut form = column![
+        labeled(
+            "Image",
+            path_field(
+                "An image that holds a note",
+                &app.remove_image,
+                Message::RemoveImage,
+                "Browse\u{2026}",
+                Message::BrowseRemoveImage
+            ),
+        ),
+        labeled(
+            "Password (leave empty if the note has none)",
+            secure_input(
+                "password",
+                &app.remove_password,
+                Message::PasswordEdited,
+                Message::Remove
+            ),
+        ),
+        labeled(
+            "Write the clean image",
+            row![segmented(
+                &[("As a new image", false), ("Over the original", true)],
+                app.remove_in_place,
+                Message::RemoveInPlace,
+            )],
+        ),
+    ]
+    .spacing(14);
+    if app.remove_in_place {
+        form = form.push(
+            text("The original file is replaced. It is written whole or not at all, but there is no undo.")
+                .size(12)
+                .color(p.muted),
+        );
+    } else {
+        form = form
+            .push(labeled(
+                "Save as",
+                path_field(
+                    "Beside the original, with -clean added",
+                    &app.remove_output,
+                    Message::RemoveOutput,
+                    "Save as\u{2026}",
+                    Message::BrowseRemoveOutput,
+                ),
+            ))
+            .push(toggle(
+                "Replace existing file",
+                app.remove_replace,
+                Message::RemoveReplace,
+            ));
+    }
+    form = form
+        .push(
+            text("The note is destroyed, not recovered: the bits it replaced are gone, so the picture is cleaned rather than restored.")
+                .size(12)
+                .color(p.muted),
+        )
+        .push(row![action]);
+    if let Some(feedback) = &app.remove_feedback {
+        form = form.push(feedback_block(feedback, p));
+    }
+    form
+}
+
+fn remove_side(app: &App, p: Palette) -> Column<'_, Message> {
+    let mut side = column![
+        section("Image"),
+        preview(
+            app.remove_preview.as_ref(),
+            "Choose an image to see it here",
+            p
+        )
+    ]
+    .spacing(12);
+    if let Some(preview) = &app.remove_preview {
+        side = side.push(image_stats(preview));
+    }
+    side
 }
 
 fn reveal_side(app: &App, p: Palette) -> Column<'_, Message> {

@@ -7,7 +7,7 @@
 //! `KATYDID_SHOT` is set.
 //!
 //! - `KATYDID_SHOT=<path>`: capture the window to `<path>` (a PNG) and exit.
-//! - `KATYDID_SHOT_TAB=hide|reveal`: which screen.
+//! - `KATYDID_SHOT_TAB=hide|reveal|remove`: which screen.
 //! - `KATYDID_SHOT_THEME=<name>`: `System` (the default) or a built-in theme,
 //!   e.g. `GitHub Light`.
 //! - `KATYDID_SHOT_APPEARANCE=light|dark`: what the `System` theme should see,
@@ -94,8 +94,15 @@ pub fn configure(app: &mut App) {
         }
         settle(app, Message::Reveal);
     }
-    if var("KATYDID_SHOT_TAB").as_deref() == Some("reveal") {
-        app.tab = Tab::Reveal;
+    match var("KATYDID_SHOT_TAB").as_deref() {
+        Some("reveal") => app.tab = Tab::Reveal,
+        Some("remove") => {
+            if let Some(image) = var("KATYDID_SHOT_IMAGE") {
+                settle(app, Message::RemoveImage(image));
+            }
+            app.tab = Tab::Remove;
+        }
+        _ => {}
     }
     app.shot = Some(Shot {
         path,

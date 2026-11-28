@@ -7,6 +7,7 @@
 
 use image::RgbaImage;
 
+use super::isobmff::{boxes, TopBox};
 use super::Codec;
 use crate::error::{Error, Result};
 
@@ -81,35 +82,45 @@ impl Codec for Avif {
     }
 
     fn attached(&self, file: &[u8]) -> Vec<Vec<u8>> {
-        let mut found = Vec::new();
-        let mut pos = 0usize;
-        while pos + 8 <= file.len() {
-            let size32 = u32::from_be_bytes(file[pos..pos + 4].try_into().unwrap()) as u64;
-            let kind = &file[pos + 4..pos + 8];
-            let (header, size) = match size32 {
-                // 0: the box runs to the end of the file.
-                0 => (8, (file.len() - pos) as u64),
-                // 1: a 64-bit size follows the type.
-                1 => {
-                    let Some(big) = file.get(pos + 8..pos + 16) else {
-                        break;
-                    };
-                    (16, u64::from_be_bytes(big.try_into().unwrap()))
-                }
-                n => (8, n),
-            };
-            let Some(end) = (pos as u64)
-                .checked_add(size)
-                .filter(|&e| e <= file.len() as u64 && size >= header)
-            else {
-                break;
-            };
-            if kind == b"free" {
-                found.push(file[pos + header as usize..end as usize].to_vec());
-            }
-            pos = end as usize;
-        }
+        let mut found: Vec<Vec<u8>> = boxes(file)
+            .into_iter()
+            .filter(|b| b.is_free())
+            .map(|b| file[b.payload..b.end].to_vec())
+            .collect();
         found.reverse();
         found
+    }
+
+    fn detach(&self, file: &[u8], ours: &dyn Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+        if !self.sniff(file) {
+            return None;
+        }
+        let boxes = boxes(file);
+        let is_ours = |b: &TopBox| b.is_free() && ours(&file[b.payload..b.end]);
+        if !boxes.iter().any(is_ours) {
+            return None;
+        }
+        // An AVIF locates its image data by absolute file offset, so a box
+        // can only be cut out if nothing that is addressed that way comes
+        // after it. Past the last real box there are only `free` boxes, and
+        // those can go. One of ours that sits before real data (which this
+        // tool never writes, but a file may have been rearranged) keeps its
+        // place and size and has its contents zeroed instead.
+        let tail = boxes
+            .iter()
+            .rposition(|b| !b.is_free())
+            .map_or(0, |i| i + 1);
+        let mut out = Vec::with_capacity(file.len());
+        for (i, b) in boxes.iter().enumerate() {
+            if !is_ours(b) {
+                out.extend_from_slice(&file[b.start..b.end]);
+            } else if i < tail {
+                out.extend_from_slice(&file[b.start..b.payload]);
+                out.resize(out.len() + (b.end - b.payload), 0);
+            }
+        }
+        // Anything after the last well-formed box is not ours to drop.
+        out.extend_from_slice(&file[boxes.last().map_or(0, |b| b.end)..]);
+        Some(out)
     }
 }

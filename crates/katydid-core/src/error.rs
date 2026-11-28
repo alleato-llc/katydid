@@ -34,6 +34,12 @@ pub enum Error {
     /// A destination file exists and overwriting was not requested.
     #[error("{} already exists (not overwriting)", .0.display())]
     Exists(std::path::PathBuf),
+    /// The request is incomplete or self-contradictory: no cover chosen, a
+    /// cipher with no password, an output name that does not match the
+    /// format. The message is a whole sentence addressed to the user, shown
+    /// as it is.
+    #[error("{0}")]
+    Incomplete(String),
     /// A parameter was out of range or missing.
     #[error("invalid option: {0}")]
     InvalidOption(String),

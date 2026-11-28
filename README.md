@@ -1,6 +1,6 @@
 # katydid
 
-Hide notes in WebP and AVIF images, and read them back. One engine, three
+Hide notes in WebP, AVIF, PNG, JPEG and TIFF images, and read them back. One engine, three
 frontends: a CLI, a terminal UI, and a desktop GUI.
 
 A katydid is the insect that looks like a leaf.
@@ -10,13 +10,16 @@ A katydid is the insect that looks like a leaf.
 ```sh
 katydid hide photo.png -t "meet at noon"     # -> photo.webp (prompts for a password)
 katydid reveal photo.webp                    # prints the note
+katydid remove photo.webp                    # -> photo-clean.webp, with the note gone
 katydid inspect photo.png                    # how much fits, per mode
 katydid tui                                  # the same, as forms in the terminal
 katydid-gui                                  # the same, in a window with a preview
 ```
 
-A note is text or a whole file (its name is kept and restored). Covers can be
-WebP, AVIF, PNG or JPEG; the output is WebP or AVIF.
+A note is text or a whole file (its name is kept and restored), and it records
+what it holds: JSON, a PNG, a PEM key, plain prose. The cover and the output
+can each be WebP, AVIF, PNG, JPEG or TIFF; the output format comes from `--format`
+or the output's extension, and is WebP unless you say otherwise.
 
 > Steganography hides *that* a note exists from someone looking at the image.
 > It does not replace the encryption underneath, and statistical analysis can
@@ -27,24 +30,90 @@ WebP, AVIF, PNG or JPEG; the output is WebP or AVIF.
 
 | mode | where the note lives | output | capacity (1200 x 900 image) | survives |
 |---|---|---|---|---|
-| `lsb` | lowest bit(s) of each color value, in password-keyed order | lossless WebP | 405,000 bytes (x2 with `--bits 2`) | lossless copies only |
-| `robust` | brightness of small blocks, with Reed-Solomon error correction | lossy WebP or AVIF | 6,831 / 1,666 / 407 bytes at strength 1 / 2 / 3 | its own lossy encoding |
-| `meta` | a container chunk (WebP) or `free` box (AVIF) beside the image data | the cover's bytes, untouched | unlimited | byte-exact copies |
+| `lsb` | lowest bit(s) of each color value, in password-keyed order | lossless WebP, PNG, TIFF or JPEG XL | 405,000 bytes (x2 with `--bits 2`) | lossless copies only |
+| `robust` | brightness of small blocks, with Reed-Solomon error correction | lossy WebP, AVIF, JPEG or JPEG XL | 6,831 / 1,666 / 407 bytes at strength 1 / 2 / 3 | its own lossy encoding |
+| `meta` | a container chunk (WebP, PNG), `free` box (AVIF), APP15 segments (JPEG), a private tag (TIFF) or a private box (JPEG XL) beside the image data | the cover's bytes, untouched | unlimited | byte-exact copies |
 
-- **`lsb`** changes each color value by at most 1 (3 with two bits). It is not
-  available for AVIF: the Rust AV1 encoder has no true lossless mode, so the
-  pixels would not come back exactly.
+- **`lsb`** changes each color value by at most 1 (3 with two bits). It needs
+  a lossless format, so it is WebP, PNG and TIFF only: JPEG is always lossy, and
+  the Rust AV1 encoder has no true lossless mode, so an AVIF's pixels would
+  not come back exactly.
 - **`robust`** is what "lossy" means here. The writer encodes, decodes its own
   output, and checks the note reads back; if not, it raises strength, then
   quality, and tells you. It is built to survive that one encode, not another
-  round of re-compression, resizing or cropping by someone else.
-- **`meta`** changes no pixel and works on any existing WebP/AVIF, but anyone
+  round of re-compression, resizing or cropping by someone else. PNG and
+  TIFF have no lossy encoding, so they have no `robust` mode. JPEG has no transparency: a
+  transparent cover is laid over white.
+- **`meta`** changes no pixel and works on any existing image in the five
+  formats (TIFF is written uncompressed, so its files are large), but anyone
   who lists the file's chunks can see something extra is there, and tools that
   rewrite the file drop it.
 
 `reveal` needs no options: it tries every mode and setting, and reads the
 cipher and its Argon2id cost from the note. A wrong password and an image
 with nothing in it give the same answer, on purpose.
+
+## JPEG XL
+
+JPEG XL is read everywhere and written where libjxl is installed.
+
+- **Reading needs nothing.** Decoding is pure Rust, so a `.jxl` works as a
+  cover, and `reveal`, `remove` and the `meta` mode on an existing `.jxl`
+  work on any machine.
+- **Writing pixels needs libjxl** (`brew install jpeg-xl`, or your
+  distribution's `libjxl`). katydid does not link it: it looks for the
+  library when it runs. If it is there, JPEG XL joins the format menus with
+  all three modes. If it is not, it is left out, `katydid list` says why,
+  and every other format is unaffected.
+- `KATYDID_LIBJXL` names a specific library file to use.
+
+libjxl 0.7 to 0.13 is accepted, and the tests run against 0.13; any other
+version is treated as absent. Where it is present, JPEG XL supports all
+three modes, lossless and lossy.
+
+## Removing a note
+
+`katydid remove` (and the Remove tab in the TUI and GUI) destroys the note
+the password reveals. By default it writes a clean copy beside the image
+(`photo-clean.webp`); `--out` names the copy, and `--in-place` replaces the
+image itself. It needs the same password as `reveal`, because the password is
+what says where the note is.
+
+| the note was in | what removal does | cost to the picture |
+|---|---|---|
+| `meta` | takes the chunk or box out | none |
+| `lsb` | overwrites the bits that carried it with random ones | those bits only |
+| `robust` | scrambles the blocks that carried it and encodes again (`--quality`) | a second lossy generation |
+
+The image is cleaned, not restored: the bits a note replaced are gone, so the
+original cover does not come back. The result is checked before it is
+written, and if anything still reads under that password nothing is written.
+Something hidden in the same image under another password is left alone.
+
+## What a note holds
+
+Any bytes fit in a note: there is no need to base64 a file to hide it. A note
+is either **text** (shown on reveal) or a **file** (saved under its own
+name), and either way katydid records its *type* inside the encrypted note,
+as a media type such as `application/json`.
+
+The type is detected when you hide: from the content's own signature (a PNG
+is a PNG whatever it is called), then the file name (`.md`, `.yaml`), then a
+look at the text (JSON, PEM, XML, HTML, base64). Or state it yourself:
+
+```sh
+katydid hide photo.png -t '{"to":"oak","at":12}'            # detected: application/json
+katydid hide photo.png -f plans.md                          # detected: text/markdown
+katydid hide photo.png -t "a: 1" --type application/yaml    # stated
+```
+
+`reveal` reports it, and a text note saved without a name takes its
+extension (`note.json` rather than `note.txt`). The 26 common types cost one
+byte; any other costs its spelling.
+
+The type is a label, not a guarantee. It is whatever the person who hid the
+note said or detection concluded, and katydid never opens or runs a note
+because of it.
 
 ## Compression
 
@@ -53,23 +122,26 @@ A note is compressed before it is encrypted, and you choose how
 
 | choice | what it does |
 |---|---|
-| `auto` (default) | tries all three algorithms and keeps the smallest result, or stores the note as it is when nothing helps |
-| `deflate`, `zstd`, `brotli` | uses exactly that algorithm, even when it makes the note slightly larger |
+| `default` | one pass of Brotli, kept only if it makes the note smaller |
+| `deflate`, `zstd`, `brotli` | exactly that algorithm, even when it makes the note slightly larger |
 | `none` | stores the bytes untouched |
 
-A smaller note changes fewer pixels and leaves more room, so `auto` is the
-right choice unless you have a reason. Every frontend reports what happened:
+A smaller note changes fewer pixels and leaves more room, so the default is
+the right choice unless you have a reason. Brotli is the default because
+notes are mostly short text, which it handles best. Every frontend reports
+what happened:
 
 ```
-note: 530 bytes, 45 after Brotli (91% smaller)
+Note: plain text (text/plain), 530 bytes, 45 after Brotli (91% smaller)
 ```
 
 The algorithm is recorded inside the encrypted note, so `reveal` needs no
-flag. Already-compressed data (a JPEG, a zip) gains nothing and `auto` stores
-it as it is. Each algorithm runs at its strongest setting; there is no level
-to tune.
+flag. Already-compressed data (a JPEG, a zip) gains nothing, and the default
+stores it as it is. Each algorithm runs at its strongest setting; there is no
+level to tune, and no mode that tries several and keeps the best: that is
+several times the work for a few bytes.
 
-After compression, framing and encryption add 72 to 246 bytes depending on
+After compression, framing and encryption add 73 to 247 bytes depending on
 the cipher. `katydid inspect` shows what a particular image holds.
 
 ## Encryption
@@ -102,14 +174,22 @@ katydid list                                        # formats, modes, ciphers, K
 
 The password comes from the prompt, `KATYDID_PASSWORD`, or `--password-file`;
 `--password` works but is visible in the process list. Results go to stdout
-and everything else to stderr, and `hide`, `reveal` and `inspect` take
-`--json`. Nothing is overwritten without `--force`, and the cover is never
-overwritten at all.
+and everything else to stderr, and `hide`, `reveal`, `remove` and `inspect`
+take `--json`. Nothing is overwritten without `--force`, and the cover is
+never overwritten at all; the one way to replace an image is to ask for it
+by name with `remove --in-place`. Output is written atomically: an interrupted run leaves
+the old file or none, never half an image.
+
+A damaged image can keep a decoder busy without end, so decoding is given
+up on after 30 seconds. `--decode-timeout SECONDS` changes that for one
+command and `KATYDID_DECODE_TIMEOUT` for all three frontends; `0` means no
+limit. In the TUI and the window, which keep running, an abandoned decoder
+goes on using a processor core until you quit.
 
 ## The terminal UI
 
-`katydid tui` has three forms (Hide, Reveal, Inspect). Tab or the arrow keys
-move between fields, left and right change a choice, Enter runs, F1 to F3
+`katydid tui` has four forms (Hide, Reveal, Remove, Inspect). Tab or the arrow keys
+move between fields, left and right change a choice, Enter runs, F1 to F4
 switch forms, Esc quits. Only the options the chosen mode uses are shown.
 
 ## The window
@@ -140,12 +220,16 @@ katydid builds against three sibling checkouts, side by side with it:
   [`../foxtrot`](https://github.com/alleato-llc/foxtrot), for their ciphers.
 
 It also needs the system `dav1d` library for AVIF decoding
-(`brew install dav1d`).
+(`brew install dav1d`). libjxl is optional and is not needed to build; see
+[JPEG XL](#jpeg-xl).
 
 ```sh
 cargo build --release          # target/release/katydid and katydid-gui
 cargo test --workspace         # engine, CLI, TUI and GUI suites
 ```
+
+CI (`.github/workflows/ci.yml`) runs format, clippy and the tests on macOS,
+and builds the landing page.
 
 No image to hand? This draws one (a generated dusk landscape, the picture in
 the screenshots above):
@@ -159,13 +243,19 @@ on the landing page).
 
 ## Layout
 
-- `crates/katydid-core`: the engine. `hide`, `reveal`, `inspect`.
-- `crates/katydid-cli`: the `katydid` binary.
+- `crates/katydid-core`: the engine (`hide`, `reveal`, `remove`, `inspect`), and above
+  it the layer all three frontends share: `files` (validation and the
+  overwrite rules), `report` (the wording of results) and `storage` (the
+  sink that writes files).
+- `crates/katydid-cli`: the `katydid` binary: arguments, a router, one
+  handler per subcommand, and an output renderer.
 - `crates/katydid-tui`: the terminal UI (ratatui), run as `katydid tui`.
 - `crates/katydid-gui`: the `katydid-gui` window (iced, on the `rime` kit).
+- `crates/katydid-jxl`: the run-time binding to libjxl's encoder.
+- `crates/katydid-fixtures`: test-only helpers shared by the crates above.
 - `web`: the landing page (Astro). `cd web && npm install && npm run dev`.
 
-Adding an image format (PNG, JPEG) means implementing one trait; see
+Adding an image format means implementing one trait; see
 `crates/katydid-core/src/codec/mod.rs`. `CLAUDE.md` lists what must stay true
 when changing the code, chiefly that the on-image format is a compatibility
 contract.

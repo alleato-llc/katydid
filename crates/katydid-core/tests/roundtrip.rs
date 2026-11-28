@@ -9,7 +9,7 @@ const PW: &[u8] = b"correct horse";
 
 fn supported() -> Vec<(Format, Mode)> {
     let mut out = Vec::new();
-    for format in Format::ALL {
+    for format in Format::writable() {
         for mode in Mode::ALL {
             if katydid_core::check_supported(format, mode).is_ok() {
                 out.push((format, mode));
@@ -21,16 +21,24 @@ fn supported() -> Vec<(Format, Mode)> {
 
 #[test]
 fn the_supported_matrix_is_what_the_docs_say() {
-    assert_eq!(
-        supported(),
-        vec![
-            (Format::WebP, Mode::Lsb),
-            (Format::WebP, Mode::Robust),
-            (Format::WebP, Mode::Meta),
-            (Format::Avif, Mode::Robust),
-            (Format::Avif, Mode::Meta),
-        ]
-    );
+    // JPEG XL is offered only where libjxl was found when this runs.
+    let mut expected = vec![
+        (Format::WebP, Mode::Lsb),
+        (Format::WebP, Mode::Robust),
+        (Format::WebP, Mode::Meta),
+        (Format::Avif, Mode::Robust),
+        (Format::Avif, Mode::Meta),
+        (Format::Png, Mode::Lsb),
+        (Format::Png, Mode::Meta),
+        (Format::Jpeg, Mode::Robust),
+        (Format::Jpeg, Mode::Meta),
+        (Format::Tiff, Mode::Lsb),
+        (Format::Tiff, Mode::Meta),
+    ];
+    if Format::Jxl.codec().missing().is_none() {
+        expected.extend(Mode::ALL.map(|mode| (Format::Jxl, mode)));
+    }
+    assert_eq!(supported(), expected);
 }
 
 #[test]

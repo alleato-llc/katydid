@@ -142,6 +142,46 @@ pub fn extract(img: &RgbaImage, key: &StegoKey, level: Level) -> Option<Vec<u8>>
     Some(frame)
 }
 
+/// Destroy the frame in `img` at `level`, if there is one under this key.
+/// Returns whether there was.
+///
+/// Every block that carried a bit of the coded frame is pushed to a random
+/// bit instead, which leaves the header and body codewords with about half
+/// their bits wrong: far past what the error correction can repair. Blocks
+/// the frame did not use are left alone. The caller still has to encode the
+/// image again, and should check afterwards that nothing reads back.
+pub fn scrub(img: &mut RgbaImage, key: &StegoKey, level: Level) -> bool {
+    use rand::RngCore;
+    let Some(frame) = extract(img, key, level) else {
+        return false;
+    };
+    let coded = ecc::HEADER_CODEWORD + ecc::encoded_len(frame.len() - HEADER_LEN);
+    let across = u64::from(img.width() / level.block);
+    let mut picker = SlotPicker::new(
+        key,
+        Domain::RobustSlots,
+        blocks(img.width(), img.height(), level),
+    );
+    let mut noise = vec![0u8; coded];
+    rand::rngs::OsRng.fill_bytes(&mut noise);
+    for byte in noise {
+        for i in 0..8 {
+            let Some(slot) = picker.next() else {
+                return true;
+            };
+            let (bx, by) = ((slot % across) as u32, (slot / across) as u32);
+            set_bit(
+                img,
+                bx * level.block,
+                by * level.block,
+                level,
+                (byte >> i) & 1,
+            );
+        }
+    }
+    true
+}
+
 fn mean_luma(img: &RgbaImage, x0: u32, y0: u32, block: u32) -> f64 {
     let mut sum = 0.0;
     for y in y0..y0 + block {

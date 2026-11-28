@@ -1,0 +1,20 @@
+[package]
+name = "katydid-fixtures"
+description = "Shared test fixtures for the katydid crates: generated images, data, and checks on output images."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# A dev-dependency of every other crate, and of nothing at run time. It
+# deliberately does not depend on katydid-core: the checks here decode output
+# images with the `image` crate on its own, so a test using them is not
+# asking katydid whether katydid's output is right.
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["tiff", "png", "jpeg", "webp", "avif-native"] }
+tempfile = "3"
+# JPEG XL without katydid or libjxl: a pure-Rust lossless encoder to make
+# test images, and a pure-Rust decoder to check outputs.
+zune-jpegxl = "0.5.2"
+zune-core = "0.5"
+jxl-oxide = { version = "0.12", features = ["image"] }

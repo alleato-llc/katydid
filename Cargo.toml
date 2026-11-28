@@ -1,10 +1,12 @@
-# katydid: steganography for WebP and AVIF images.
+# katydid: steganography for WebP, AVIF, PNG, JPEG and TIFF images.
 # One engine (katydid-core) behind three frontends: the `katydid` CLI (which also
 # hosts the TUI as `katydid tui`) and the `katydid-gui` window.
 [workspace]
 resolver = "2"
 members = [
     "crates/katydid-core",
+    "crates/katydid-fixtures",
+    "crates/katydid-jxl",
     "crates/katydid-tui",
     "crates/katydid-cli",
     "crates/katydid-gui",
@@ -18,6 +20,7 @@ license = "MIT"
 [workspace.dependencies]
 katydid-core = { path = "crates/katydid-core" }
 katydid-tui = { path = "crates/katydid-tui" }
+katydid-fixtures = { path = "crates/katydid-fixtures" }
 zeroize = "1"
 
 # The codecs and Argon2 are unusably slow unoptimized; keep our own crates at

@@ -9,8 +9,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use iced::widget::text_editor;
-use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use katydid_core::{Cipher, Compression, Format, Mode};
+use katydid_fixtures::{encode, ImageFormat, Rgba, RgbaImage, TempDir};
 use katydid_gui::app::{CostChoice, Job, NoteInput, Tone};
 use katydid_gui::{view, App, Dialogs, Effect, Message, Tab};
 
@@ -57,25 +57,13 @@ impl Dialogs for Script {
 struct Session {
     app: App,
     dialogs: Script,
-    dir: tempfile::TempDir,
+    dir: TempDir,
     copied: Vec<String>,
 }
 
 impl Session {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let mut img = RgbaImage::new(320, 240);
-        let mut s = 7u32;
-        for (x, y, p) in img.enumerate_pixels_mut() {
-            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
-            let n = (s >> 28) as u8;
-            *p = Rgba([(x / 2) as u8 + n, (y / 2) as u8 + n, 90 + n, 255]);
-        }
-        let mut bytes = Vec::new();
-        DynamicImage::ImageRgba8(img)
-            .write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png)
-            .unwrap();
-        std::fs::write(dir.path().join("cover.png"), bytes).unwrap();
+        let dir = katydid_fixtures::workdir();
         let dialogs = Script::default();
         let mut app = App::new(Box::new(dialogs.clone()), None);
         // Keep Argon2 cheap; one test below covers the default.
@@ -180,9 +168,21 @@ fn a_whole_session_hide_then_reveal_then_copy() {
     assert!(s.app.working.is_none());
     let (_, lines) = s.hide_lines();
     assert!(lines[0].contains("cover.webp"), "{lines:?}");
+    // The image itself, opened independently of katydid: a real WebP of the
+    // cover's size, showing the cover with each sample within one.
+    let image = katydid_fixtures::decode_as(
+        &s.path("cover.webp"),
+        katydid_fixtures::ImageFormat::WebP,
+        katydid_fixtures::COVER_SIZE,
+    );
+    let cover = katydid_fixtures::pixels(
+        katydid_fixtures::COVER_SIZE.0,
+        katydid_fixtures::COVER_SIZE.1,
+    );
+    assert_eq!(katydid_fixtures::max_difference(&cover, &image), 1);
     assert_eq!(
         lines[1],
-        "Used 84 of 28800 bytes (Lossless (pixel LSB), AES-256-GCM (standard))"
+        "Used 85 of 28800 bytes (Lossless (pixel LSB), AES-256-GCM (standard))"
     );
 
     s.send(Message::Tab(Tab::Reveal));
@@ -203,8 +203,9 @@ fn a_whole_session_hide_then_reveal_then_copy() {
             vec![
                 "Found a note: Lossless (pixel LSB), 1 bit(s) per sample, AES-256-GCM (standard)"
                     .to_string(),
-                // Twelve characters: nothing to gain, so Auto stored it plain.
-                "Stored uncompressed".to_string(),
+                // Twelve characters: Brotli cannot shrink them, so the
+                // default stored the note plain.
+                "plain text (text/plain), stored uncompressed".to_string(),
             ]
         )
     );
@@ -248,13 +249,34 @@ fn every_format_and_mode_the_form_offers_round_trips() {
     s.app.reveal_password.push_str("pw");
     s.send(Message::Replace);
     let mut seen = 0;
-    for format in Format::ALL {
+    for format in Format::writable() {
         s.send(Message::Format(format));
         for mode in s.app.modes() {
             s.send(Message::Mode(mode));
             s.hide_ok();
             let out = s.app.output.clone();
             assert_eq!(Format::from_path(Path::new(&out)), Some(format));
+            let expected = match format {
+                Format::WebP => Some(katydid_fixtures::ImageFormat::WebP),
+                Format::Avif => Some(katydid_fixtures::ImageFormat::Avif),
+                Format::Png => Some(katydid_fixtures::ImageFormat::Png),
+                Format::Jpeg => Some(katydid_fixtures::ImageFormat::Jpeg),
+                Format::Tiff => Some(katydid_fixtures::ImageFormat::Tiff),
+                // The `image` crate does not read JPEG XL.
+                Format::Jxl => None,
+            };
+            match expected {
+                Some(expected) => {
+                    katydid_fixtures::decode_as(
+                        Path::new(&out),
+                        expected,
+                        katydid_fixtures::COVER_SIZE,
+                    );
+                }
+                None => {
+                    katydid_fixtures::decode_jxl(Path::new(&out), katydid_fixtures::COVER_SIZE);
+                }
+            }
             s.send(Message::Image(out));
             s.send(Message::Reveal);
             let found = s
@@ -269,7 +291,13 @@ fn every_format_and_mode_the_form_offers_round_trips() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 5);
+    // JPEG XL adds its three modes on a machine where libjxl was found.
+    let jxl = if Format::writable().contains(&Format::Jxl) {
+        3
+    } else {
+        0
+    };
+    assert_eq!(seen, 11 + jxl);
 }
 
 #[test]
@@ -445,17 +473,7 @@ fn the_capacity_estimate_tracks_the_form() {
     assert_eq!(s.app.capacity(), None, "container mode has no limit");
 
     // A file note: its name counts, and so does what compression does to it.
-    let noise: Vec<u8> = {
-        let mut x = 0x9E37_79B9_u32;
-        (0..5000)
-            .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 17;
-                x ^= x << 5;
-                (x >> 24) as u8
-            })
-            .collect()
-    };
+    let noise = katydid_fixtures::noise(5000);
     std::fs::write(s.path("blob.bin"), &noise).unwrap();
     let base = katydid_core::overhead(Cipher::None) as u64 + "blob.bin".len() as u64;
     s.send(Message::NoteInput(NoteInput::File));
@@ -482,11 +500,12 @@ fn the_estimate_uses_the_compressed_size_and_follows_the_algorithm() {
     let prose = "It was the best of times, it was the worst of times. ".repeat(40);
     s.type_note(&prose);
 
-    // Auto: far below the raw size, and exactly what hiding then reports.
+    // The default: one pass of Brotli, far below the raw size, and exactly
+    // what hiding then reports.
     let (used, raw, packed) = s.app.packing().expect("text is measured as it is typed");
     assert_eq!(raw, prose.len() as u64);
     assert!(packed * 4 < raw, "{packed} of {raw}");
-    assert_ne!(used, Compression::None);
+    assert_eq!(used, Compression::Brotli);
     assert_eq!(s.app.estimated_bytes(), overhead + packed);
     s.hide_ok();
     let (_, lines) = s.hide_lines();
@@ -495,7 +514,8 @@ fn the_estimate_uses_the_compressed_size_and_follows_the_algorithm() {
         "{lines:?}"
     );
     assert!(
-        lines[2].starts_with("Note: 2120 bytes, ") && lines[2].ends_with("% smaller)"),
+        lines[2].starts_with("Note: plain text (text/plain), 2120 bytes, ")
+            && lines[2].ends_with("% smaller)"),
         "{lines:?}"
     );
 
@@ -507,10 +527,9 @@ fn the_estimate_uses_the_compressed_size_and_follows_the_algorithm() {
         s.send(Message::Compression(algorithm));
         let (used, _, len) = s.app.packing().unwrap();
         assert_eq!(used, algorithm);
-        assert!(
-            len >= packed,
-            "auto picked the smallest: {algorithm:?} gave {len}"
-        );
+        if algorithm == Compression::Brotli {
+            assert_eq!(len, packed, "the default is exactly this");
+        }
         assert_eq!(s.app.options().compression, algorithm);
     }
 
@@ -547,7 +566,7 @@ fn the_estimate_uses_the_compressed_size_and_follows_the_algorithm() {
     assert!(
         s.reveal_lines()
             .1
-            .contains(&"Compressed with Brotli".to_string()),
+            .contains(&"plain text (text/plain), compressed with Brotli".to_string()),
         "{:?}",
         s.reveal_lines()
     );
@@ -654,11 +673,7 @@ fn previews_follow_the_path_field_and_ignore_stale_or_broken_loads() {
 fn a_large_image_is_previewed_small_but_measured_whole() {
     let s = Session::new();
     let big = RgbaImage::from_pixel(3000, 1000, Rgba([9, 9, 9, 255]));
-    let mut bytes = Vec::new();
-    DynamicImage::ImageRgba8(big)
-        .write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png)
-        .unwrap();
-    std::fs::write(s.path("big.png"), bytes).unwrap();
+    std::fs::write(s.path("big.png"), encode(&big, ImageFormat::Png)).unwrap();
     let Message::Loaded(_, Ok(loaded)) = (Job::Load {
         tab: Tab::Hide,
         path: s.path("big.png"),
@@ -786,8 +801,183 @@ fn the_unified_title_bar_header_still_works_as_a_header() {
 }
 
 #[test]
+fn the_note_type_is_shown_before_hiding_and_after_revealing() {
+    let mut s = Session::new();
+    s.pick_cover();
+    s.send(Message::Cipher(Cipher::None));
+    assert!(s.app.detected_type().is_none(), "nothing typed yet");
+
+    s.type_note("meet at noon");
+    assert_eq!(s.app.detected_type().unwrap().mime(), "text/plain");
+    assert!(shows(&s, "Detected: plain text"));
+
+    // It follows the text as it changes.
+    s.send(Message::NoteEdit(text_editor::Action::SelectAll));
+    s.type_note(r#"{"to":"oak","at":12}"#);
+    assert_eq!(s.app.detected_type().unwrap().mime(), "application/json");
+    assert!(shows(&s, "Detected: JSON"));
+
+    s.hide_ok();
+    let (_, lines) = s.hide_lines();
+    assert!(
+        lines[2].starts_with("Note: JSON (application/json), 20 bytes"),
+        "{lines:?}"
+    );
+
+    s.send(Message::Image(s.path("cover.webp").display().to_string()));
+    s.send(Message::Reveal);
+    assert_eq!(
+        s.app.revealed.as_ref().unwrap().media_type.mime(),
+        "application/json"
+    );
+    assert!(
+        s.reveal_lines().1[1].starts_with("JSON (application/json), "),
+        "{:?}",
+        s.reveal_lines()
+    );
+    // The Save dialog offers a name with the type's extension.
+    s.dialogs.cancel();
+    s.send(Message::SaveNote);
+    assert_eq!(
+        s.dialogs.asked.borrow().last().unwrap().1,
+        Some(s.path("note.json"))
+    );
+
+    // A file is typed by a job, from its signature.
+    s.send(Message::NoteInput(NoteInput::File));
+    s.send(Message::NoteFile(s.path("cover.png").display().to_string()));
+    assert_eq!(s.app.detected_type().unwrap().mime(), "image/png");
+    assert!(shows(&s, "Detected: PNG image"));
+}
+
+#[test]
+fn a_note_is_removed_to_a_copy_or_over_the_original() {
+    let mut s = Session::new();
+    s.pick_cover();
+    s.type_note("to be removed");
+    s.app.hide_password.push_str("pw");
+    s.hide_ok();
+    let stego = s.path("cover.webp");
+    let original = std::fs::read(&stego).unwrap();
+    let remove_lines = |s: &Session| {
+        let f = s.app.remove_feedback.as_ref().expect("remove feedback");
+        (f.tone, f.lines.clone())
+    };
+
+    s.send(Message::Tab(Tab::Remove));
+    s.send(Message::Remove);
+    assert_eq!(
+        remove_lines(&s),
+        (
+            Tone::Bad,
+            vec!["Choose an image to remove the note from.".to_string()]
+        )
+    );
+
+    s.dialogs.answer(&stego);
+    s.send(Message::BrowseRemoveImage);
+    assert!(
+        s.app.remove_preview.is_some(),
+        "the image is shown once chosen"
+    );
+
+    // The wrong password touches nothing.
+    s.app.remove_password.push_str("wrong");
+    s.send(Message::Remove);
+    assert_eq!(remove_lines(&s).0, Tone::Bad);
+    assert_eq!(std::fs::read(&stego).unwrap(), original);
+    assert!(!s.path("cover-clean.webp").exists());
+
+    // A copy, under the default name: the original keeps its note.
+    s.app.remove_password.clear();
+    s.app.remove_password.push_str("pw");
+    s.send(Message::Remove);
+    let (tone, lines) = remove_lines(&s);
+    assert_eq!(tone, Tone::Good, "{lines:?}");
+    assert!(
+        lines[0].starts_with("Removed the note; saved a clean copy to"),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1], "It was hidden in: Lossless (pixel LSB)");
+    assert_eq!(std::fs::read(&stego).unwrap(), original);
+    let clean = katydid_fixtures::decode_as(
+        &s.path("cover-clean.webp"),
+        katydid_fixtures::ImageFormat::WebP,
+        katydid_fixtures::COVER_SIZE,
+    );
+    let cover = katydid_fixtures::pixels(
+        katydid_fixtures::COVER_SIZE.0,
+        katydid_fixtures::COVER_SIZE.1,
+    );
+    assert!(katydid_fixtures::max_difference(&cover, &clean) <= 1);
+
+    // Again: the copy exists now. The switch, or a path the Save dialog
+    // confirmed, allows replacing it.
+    s.send(Message::Remove);
+    assert!(
+        remove_lines(&s).1[0].contains("already exists"),
+        "{:?}",
+        remove_lines(&s)
+    );
+    s.dialogs.answer(s.path("cover-clean.webp"));
+    s.send(Message::BrowseRemoveOutput);
+    s.send(Message::Remove);
+    assert_eq!(remove_lines(&s).0, Tone::Good);
+
+    // Over the original: replaced, and the preview reloads from disk.
+    s.send(Message::RemoveInPlace(true));
+    s.send(Message::Remove);
+    let (tone, lines) = remove_lines(&s);
+    assert_eq!(tone, Tone::Good, "{lines:?}");
+    assert!(lines[0].starts_with("Removed the note from"), "{lines:?}");
+    assert_ne!(std::fs::read(&stego).unwrap(), original);
+    assert!(s.app.remove_preview.is_some());
+    assert!(s.app.working.is_none());
+
+    // Nothing left to reveal, or to remove.
+    s.send(Message::Image(stego.display().to_string()));
+    s.app.reveal_password.push_str("pw");
+    s.send(Message::Reveal);
+    assert!(s.app.revealed.is_none());
+    s.send(Message::Remove);
+    assert!(remove_lines(&s).1[0].contains("no hidden note found"));
+}
+
+#[test]
+fn the_remove_tab_is_reachable_and_its_form_follows_the_destination() {
+    let mut s = Session::new();
+    click(&mut s, "Remove");
+    assert_eq!(s.app.tab, Tab::Remove);
+    for label in [
+        "Image",
+        "Write the clean image",
+        "As a new image",
+        "Over the original",
+        "Save as",
+        "Remove note",
+    ] {
+        assert!(shows(&s, label), "missing {label:?}");
+    }
+    click(&mut s, "Over the original");
+    assert!(s.app.remove_in_place);
+    assert!(
+        !shows(&s, "Save as") && !shows(&s, "Replace existing file"),
+        "no copy, so no copy fields"
+    );
+    assert!(shows(
+        &s,
+        "The original file is replaced. It is written whole or not at all, but there is no undo."
+    ));
+    // The real button, with nothing filled in, gives the real complaint.
+    click(&mut s, "Remove note");
+    assert!(shows(&s, "Choose an image to remove the note from."));
+    click(&mut s, "As a new image");
+    assert!(!s.app.remove_in_place && shows(&s, "Save as"));
+}
+
+#[test]
 fn the_theme_is_remembered() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = katydid_fixtures::tempdir().unwrap();
     let file = dir.path().join("nested").join("theme");
     let mut app = App::new(Box::new(Script::default()), Some(file.clone()));
     assert_eq!(app.theme_name, "System");
@@ -872,7 +1062,7 @@ fn the_window_shows_the_form_and_its_buttons_work() {
     click(&mut s, "Hide note");
     assert!(shows(&s, "Choose a cover image."));
 
-    click(&mut s, "AVIF");
+    pick(&mut s, "Format", 1);
     assert_eq!((s.app.format, s.app.mode), (Format::Avif, Mode::Robust));
     assert!(shows(&s, "Quality") && shows(&s, "Strength") && !shows(&s, "Bits per sample"));
     click(&mut s, "+");
@@ -902,7 +1092,7 @@ fn browse_buttons_open_dialogs_and_a_session_runs_through_real_clicks() {
     assert!(s.app.cover_preview.is_some());
     assert!(shows(&s, "320 \u{00d7} 240") && shows(&s, "PNG"));
     assert!(
-        shows(&s, "about 72 of 28,800 bytes"),
+        shows(&s, "about 73 of 28,800 bytes"),
         "the meter reads the estimate against capacity"
     );
 
@@ -912,7 +1102,7 @@ fn browse_buttons_open_dialogs_and_a_session_runs_through_real_clicks() {
     assert_eq!(s.hide_lines().0, Tone::Good, "{:?}", s.hide_lines());
     assert!(shows(
         &s,
-        "Used 90 of 28800 bytes (Lossless (pixel LSB), AES-256-GCM (standard))"
+        "Used 91 of 28800 bytes (Lossless (pixel LSB), AES-256-GCM (standard))"
     ));
 
     click(&mut s, "Reveal");
@@ -947,12 +1137,12 @@ fn an_overfull_note_turns_the_meter_into_a_warning() {
 
     // With compression off the same note really is too big, and says so.
     s.send(Message::Compression(Compression::None));
-    assert!(shows(&s, "about 30,072 of 28,800 bytes (1,272 too many)"));
+    assert!(shows(&s, "about 30,073 of 28,800 bytes (1,273 too many)"));
     assert!(shows(&s, "30,000 bytes, stored uncompressed"));
     s.send(Message::Mode(Mode::Meta));
     assert!(shows(
         &s,
-        "About 30,072 bytes. Container mode has no size limit."
+        "About 30,073 bytes. Container mode has no size limit."
     ));
 }
 
@@ -983,4 +1173,249 @@ fn every_theme_and_state_builds_and_renders() {
             .unwrap()
             .matches_image(path);
     }
+}
+
+// --- real input: typing and dropdowns ----------------------------------------
+//
+// Everything above sets fields by message. These drive the same widgets the
+// way a person does: click a field and type, open a dropdown and click an
+// option. Fields are found by the label above them, so the tests follow the
+// form if it is rearranged.
+
+use iced::{Point, Rectangle, Size};
+use iced_test::selector::Candidate;
+use iced_test::Simulator;
+
+/// Tall enough that the whole form is on screen without scrolling.
+const WINDOW: Size = Size::new(1080.0, 1500.0);
+
+type Ui<'a> = Simulator<'a, Message>;
+
+fn ui(app: &App) -> Ui<'_> {
+    Simulator::with_size(iced::Settings::default(), WINDOW, view::view(app))
+}
+
+/// The kinds of control a label can sit above.
+#[derive(Clone, Copy, PartialEq)]
+enum Control {
+    /// A single-line text input.
+    TextInput,
+    /// The note editor or the password field.
+    Focusable,
+    /// A dropdown.
+    Select,
+}
+
+/// The bounds of the `control` under the text `label`.
+fn control_below(ui: &mut Ui<'_>, label: &str, control: Control) -> Rectangle {
+    let label_bounds = ui
+        .find(label)
+        .unwrap_or_else(|e| panic!("no label {label:?}: {e:?}"))
+        .bounds();
+    let below = move |bounds: Rectangle| {
+        // Same left edge as the label and starting underneath it, within a
+        // row's height. "Underneath" matters: rows and columns are containers
+        // too, and the column holding the label and its control starts *at*
+        // the label.
+        (bounds.x - label_bounds.x).abs() < 2.0
+            && bounds.y >= label_bounds.y + label_bounds.height
+            && bounds.y <= label_bounds.y + label_bounds.height + 48.0
+    };
+    ui.find(
+        move |candidate: Candidate<'_>| match (control, &candidate) {
+            (Control::TextInput, Candidate::TextInput { bounds, .. }) if below(*bounds) => {
+                Some(*bounds)
+            }
+            (Control::Focusable, Candidate::Focusable { bounds, .. }) if below(*bounds) => {
+                Some(*bounds)
+            }
+            // A dropdown shows up as its cap's container: one row high.
+            (Control::Select, Candidate::Container { bounds, .. })
+                if below(*bounds) && bounds.height < 60.0 =>
+            {
+                Some(*bounds)
+            }
+            _ => None,
+        },
+    )
+    .unwrap_or_else(|e| panic!("no control under {label:?}: {e:?}"))
+}
+
+fn click_at(ui: &mut Ui<'_>, point: Point) {
+    ui.point_at(point);
+    // Move, then click, as a real pointer does. A dropdown's menu selects the
+    // option the pointer last moved over, so a bare click would pick nothing.
+    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: point });
+    let _ = ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
+}
+
+fn drain(s: &mut Session, messages: Vec<Message>) {
+    for message in messages {
+        s.send(message);
+    }
+}
+
+/// Click the text input under `label` and type `text`, one key at a time.
+///
+/// A text input reports each edit as "the whole new value", computed from
+/// the value it was built with. So after every key the app must take the
+/// message and the view be rebuilt, exactly as the real event loop does;
+/// typing a whole word into one stale view would report only its last letter.
+fn type_into(s: &mut Session, label: &str, text: &str) {
+    for c in text.chars() {
+        let messages: Vec<Message> = {
+            let mut ui = ui(&s.app);
+            let field = control_below(&mut ui, label, Control::TextInput);
+            // Click to focus, then End: a click lands the caret wherever it
+            // falls in the text, which for a path longer than the field is
+            // somewhere in the middle.
+            click_at(&mut ui, field.center());
+            ui.tap_key(iced::keyboard::key::Named::End);
+            ui.typewrite(&c.to_string());
+            ui.into_messages().collect()
+        };
+        assert!(
+            !messages.is_empty(),
+            "typing {c:?} into {label:?} did nothing"
+        );
+        drain(s, messages);
+    }
+}
+
+/// Click the editor or password field under `label` and type `text`.
+/// These keep their own state between keys, so one pass is enough.
+fn type_focusable(s: &mut Session, label: &str, text: &str) {
+    let messages: Vec<Message> = {
+        let mut ui = ui(&s.app);
+        let field = control_below(&mut ui, label, Control::Focusable);
+        click_at(&mut ui, field.center());
+        ui.typewrite(text);
+        ui.into_messages().collect()
+    };
+    assert!(!messages.is_empty(), "typing into {label:?} did nothing");
+    drain(s, messages);
+}
+
+/// Open the dropdown under `label` and click its `index`-th option.
+fn pick(s: &mut Session, label: &str, index: usize) {
+    let messages: Vec<Message> = {
+        let mut ui = ui(&s.app);
+        let field = control_below(&mut ui, label, Control::Select);
+        click_at(&mut ui, field.center());
+        // The menu opens under the field, each option one field-height tall.
+        let option = Point::new(
+            field.x + 30.0,
+            field.y + field.height * (index as f32 + 1.5),
+        );
+        click_at(&mut ui, option);
+        ui.into_messages().collect()
+    };
+    assert!(
+        !messages.is_empty(),
+        "picking option {index} of {label:?} did nothing"
+    );
+    drain(s, messages);
+}
+
+#[test]
+fn typing_into_a_path_field_edits_it_key_by_key() {
+    let mut s = Session::new();
+    type_into(&mut s, "Cover image", "abc");
+    assert_eq!(s.app.cover, "abc");
+    type_into(&mut s, "Cover image", "/d.png");
+    assert_eq!(s.app.cover, "abc/d.png", "typing appends at the caret");
+    // The output is suggested from what was typed.
+    assert_eq!(s.app.output, "abc/d.webp");
+    type_into(&mut s, "Save as", "x");
+    assert!(s.app.output.ends_with('x'), "{}", s.app.output);
+}
+
+#[test]
+fn typing_into_the_note_editor_and_the_password_field() {
+    let mut s = Session::new();
+    type_focusable(&mut s, "Note", "meet at noon");
+    assert_eq!(s.app.note_text.text().trim_end(), "meet at noon");
+    assert_eq!(s.app.detected_type().unwrap().mime(), "text/plain");
+
+    assert!(s.app.hide_password.is_empty());
+    type_focusable(&mut s, "Password", "hunter2");
+    assert_eq!(s.app.hide_password.len(), 7);
+    s.app
+        .hide_password
+        .with_bytes(|bytes| assert_eq!(bytes, b"hunter2"));
+    // And it is never on screen.
+    assert!(!shows(&s, "hunter2"));
+}
+
+#[test]
+fn every_dropdown_opens_and_selects_by_clicking() {
+    let mut s = Session::new();
+
+    assert_eq!(s.app.cipher, Cipher::Aes256Gcm);
+    for (index, cipher) in Cipher::ALL.into_iter().enumerate() {
+        pick(&mut s, "Cipher", index);
+        assert_eq!(s.app.cipher, cipher, "option {index}");
+    }
+    pick(&mut s, "Cipher", 1);
+
+    for (index, compression) in Compression::ALL.into_iter().enumerate() {
+        pick(&mut s, "Compression", index);
+        assert_eq!(s.app.compression, compression, "option {index}");
+    }
+
+    for index in [2, 0, 1] {
+        pick(&mut s, "Argon2id cost", index);
+        assert_eq!(s.app.cost, CostChoice(index));
+    }
+
+    // The mode list is only the modes the format supports.
+    pick(&mut s, "Mode", 1);
+    assert_eq!(s.app.mode, Mode::Robust);
+    pick(&mut s, "Mode", 2);
+    assert_eq!(s.app.mode, Mode::Meta);
+    pick(&mut s, "Format", 1);
+    pick(&mut s, "Mode", 0);
+    assert_eq!(
+        s.app.mode,
+        Mode::Robust,
+        "AVIF's first mode is the lossy one"
+    );
+}
+
+#[test]
+fn a_whole_session_by_typing_clicking_and_picking() {
+    let mut s = Session::new();
+    // A short relative path keeps the typing brief; run from the fixture dir.
+    let cover = s.path("cover.png").display().to_string();
+
+    type_into(&mut s, "Cover image", &cover);
+    assert!(
+        s.app.cover_preview.is_some(),
+        "the preview loads once the typed path names a file"
+    );
+    type_focusable(&mut s, "Note", r#"{"to":"oak","at":12}"#);
+    pick(&mut s, "Compression", 4);
+    assert_eq!(s.app.compression, Compression::Brotli);
+    pick(&mut s, "Argon2id cost", 0);
+    type_focusable(&mut s, "Password", "pw");
+    click(&mut s, "Hide note");
+    let (tone, lines) = s.hide_lines();
+    assert_eq!(tone, Tone::Good, "{lines:?}");
+    assert!(
+        lines[2].starts_with("Note: JSON (application/json), 20 bytes"),
+        "{lines:?}"
+    );
+    assert!(lines[2].contains("Brotli"), "{lines:?}");
+
+    click(&mut s, "Reveal");
+    let image = s.path("cover.webp").display().to_string();
+    type_into(&mut s, "Image", &image);
+    assert!(s.app.image_preview.is_some());
+    // The reveal form has its own password field, under a longer label.
+    type_focusable(&mut s, "Password (leave empty if the note has none)", "pw");
+    click(&mut s, "Reveal note");
+    let found = s.app.revealed.as_ref().expect("the note is found");
+    assert_eq!(found.note.as_text(), Some(r#"{"to":"oak","at":12}"#));
+    assert_eq!(found.compression, Compression::Brotli);
+    assert!(shows(&s, r#"{"to":"oak","at":12}"#));
 }

@@ -1,7 +1,8 @@
 //! Embedding in the container, beside the image data.
 //!
 //! The whitened frame is stored where the format lets unknown data ride along
-//! (a private RIFF chunk for WebP, a `free` box for AVIF). No pixel changes,
+//! (a private chunk for WebP and PNG, a `free` box for AVIF, application
+//! segments for JPEG, a private tag for TIFF). No pixel changes,
 //! capacity is effectively unlimited, and it works on any existing file
 //! whatever its compression.
 //!
@@ -27,5 +28,15 @@ pub fn extract(codec: &dyn Codec, file: &[u8], key: &StegoKey) -> Option<Vec<u8>
         key.whiten(Domain::MetaWhiten, &mut blob);
         let header = Header::parse(&blob)?;
         (blob.len() == HEADER_LEN + header.rest_len()).then_some(blob)
+    })
+}
+
+/// Return `file` without the frames attached to it under this key, or `None`
+/// if there are none. Anything attached under another key is left in place.
+pub fn remove(codec: &dyn Codec, file: &[u8], key: &StegoKey) -> Option<Vec<u8>> {
+    codec.detach(file, &|blob| {
+        let mut copy = blob.to_vec();
+        key.whiten(Domain::MetaWhiten, &mut copy);
+        Header::parse(&copy).is_some_and(|header| copy.len() == HEADER_LEN + header.rest_len())
     })
 }

@@ -4,34 +4,39 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
-use katydid_core::files::{self, HideRequest, NoteSource};
+use katydid_core::files::{self, HideForm, NoteSource, RemoveForm, RemoveTarget};
+use katydid_core::report;
 use katydid_core::Compression;
+use katydid_core::RemoveReport;
 use katydid_core::{
     Cipher, CoverInfo, Format, HideOptions, HideReport, KdfCost, Mode, NoteKind, Revealed,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use zeroize::{Zeroize, Zeroizing};
 
-/// The three screens.
+/// The four screens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     /// Hide a note in an image.
     Hide,
     /// Read a note back.
     Reveal,
+    /// Destroy the note in an image.
+    Remove,
     /// See what an image can hold.
     Inspect,
 }
 
 impl Tab {
     /// All tabs, in display order.
-    pub const ALL: [Tab; 3] = [Tab::Hide, Tab::Reveal, Tab::Inspect];
+    pub const ALL: [Tab; 4] = [Tab::Hide, Tab::Reveal, Tab::Remove, Tab::Inspect];
 
     /// The tab's title.
     pub fn title(self) -> &'static str {
         match self {
             Tab::Hide => "Hide",
             Tab::Reveal => "Reveal",
+            Tab::Remove => "Remove",
             Tab::Inspect => "Inspect",
         }
     }
@@ -50,6 +55,8 @@ pub enum FieldId {
     Password,
     Kdf,
     Compression,
+    MediaType,
+    Destination,
     Bits,
     Quality,
     Strength,
@@ -181,6 +188,11 @@ enum Outcome {
         found: Box<Revealed>,
         saved: Option<PathBuf>,
     },
+    Removed {
+        report: RemoveReport,
+        output: PathBuf,
+        in_place: bool,
+    },
     Inspected(Box<CoverInfo>),
     Failed(String),
 }
@@ -188,9 +200,9 @@ enum Outcome {
 /// The whole UI.
 pub struct App {
     tab: Tab,
-    forms: [Vec<Field>; 3],
-    focus: [usize; 3],
-    outputs: [Output; 3],
+    forms: [Vec<Field>; 4],
+    focus: [usize; 4],
+    outputs: [Output; 4],
     pending: Option<(Tab, Receiver<Outcome>)>,
     ticks: usize,
     quit: bool,
@@ -203,6 +215,8 @@ impl Default for App {
 }
 
 const NO_YES: [&str; 2] = ["No", "Yes"];
+const DESTINATION_COPY: &str = "A new image";
+const DESTINATION_IN_PLACE: &str = "Overwrite the original";
 
 impl App {
     /// A fresh UI on the Hide tab with the engine's defaults selected.
@@ -213,11 +227,11 @@ impl App {
             Field::text(FieldId::Output, "Output", "Where to write the result. Blank: the cover's name with the new extension."),
             Field::text(FieldId::NoteText, "Note text", "The text to hide. Ignored if a note file is given."),
             Field::text(FieldId::NoteFile, "Note file", "Hide this file instead of text. Its name is kept for reveal."),
-            Field::choice(FieldId::Format, "Format", "Output format. \u{2190}/\u{2192} to change.", Format::ALL.iter().map(|f| f.to_string()).collect(), 0),
+            Field::choice(FieldId::Format, "Format", "Output format. \u{2190}/\u{2192} to change.", Format::writable().iter().map(|f| f.to_string()).collect(), 0),
             Field::choice(
                 FieldId::Mode,
                 "Mode",
-                "Lossless: exact pixels (WebP). Lossy: survives compression. Container: beside the image data.",
+                "Lossless: exact pixels (WebP, PNG, TIFF). Lossy: survives compression (WebP, AVIF, JPEG). Container: beside the image data.",
                 Mode::ALL.iter().map(|m| m.label().to_string()).collect(),
                 0,
             ),
@@ -239,9 +253,14 @@ impl App {
             Field::choice(
                 FieldId::Compression,
                 "Compression",
-                "Shrinks the note before encrypting it. Auto tries every algorithm and keeps the smallest.",
+                "Shrinks the note before encrypting it. Default is Brotli, kept only if it makes the note smaller.",
                 Compression::ALL.iter().map(|c| c.label().to_string()).collect(),
                 0,
+            ),
+            Field::text(
+                FieldId::MediaType,
+                "Type",
+                "What the note holds, e.g. application/json. Blank: detected from the content and file name.",
             ),
             Field::choice(FieldId::Bits, "Bits per sample", "Low bits used per color value. 2 doubles capacity and is a little more visible.", strings(&["1", "2"]), 0),
             Field::choice(
@@ -260,6 +279,26 @@ impl App {
             Field::text(FieldId::SaveTo, "Save to", "Blank: text is shown here; a hidden file is saved beside the image under its own name."),
             Field::choice(FieldId::Overwrite, "Overwrite", "Replace the saved file if it already exists.", strings(&NO_YES), 0),
         ];
+        let remove = vec![
+            Field::text(FieldId::Image, "Image", "The image holding the note. It keeps its format."),
+            Field::secret(FieldId::Password, "Password", "The password the note was hidden with. Leave blank if it has none."),
+            Field::choice(
+                FieldId::Destination,
+                "Write to",
+                "A new image leaves the original as it is. Overwriting replaces it; the note cannot be brought back either way.",
+                strings(&[DESTINATION_COPY, DESTINATION_IN_PLACE]),
+                0,
+            ),
+            Field::text(FieldId::Output, "Output", "Where to write the clean copy. Blank: beside the original, with -clean added to its name."),
+            Field::choice(FieldId::Overwrite, "Overwrite", "Replace the output file if it already exists.", strings(&NO_YES), 0),
+            Field::choice(
+                FieldId::Quality,
+                "Quality",
+                "Only used if the note is in the pixels of a lossy image, which cannot be cleaned without encoding it again.",
+                strings(&["50", "60", "70", "80", "90", "95", "100"]),
+                4,
+            ),
+        ];
         let inspect = vec![Field::text(
             FieldId::Image,
             "Image",
@@ -267,8 +306,8 @@ impl App {
         )];
         App {
             tab: Tab::Hide,
-            forms: [hide, reveal, inspect],
-            focus: [0; 3],
+            forms: [hide, reveal, remove, inspect],
+            focus: [0; 4],
             outputs: Default::default(),
             pending: None,
             ticks: 0,
@@ -337,7 +376,7 @@ impl App {
     }
 
     fn format(&self) -> Format {
-        Format::ALL[self.field(FieldId::Format).index()]
+        Format::writable()[self.field(FieldId::Format).index()]
     }
 
     fn mode(&self) -> Mode {
@@ -351,18 +390,25 @@ impl App {
     /// Fields that do nothing under the current choices are hidden, so the
     /// form only ever shows what will be used.
     fn visible(&self, id: FieldId) -> bool {
-        if self.tab != Tab::Hide {
-            return true;
-        }
-        match id {
-            FieldId::Kdf => self.cipher().needs_password(),
-            FieldId::Bits => self.mode() == Mode::Lsb,
-            FieldId::Strength => self.mode() == Mode::Robust,
-            FieldId::Quality => {
-                self.mode() == Mode::Robust
-                    || (self.mode() == Mode::Meta && !self.format().codec().has_lossless())
-            }
-            _ => true,
+        match self.tab {
+            Tab::Hide => match id {
+                FieldId::Kdf => self.cipher().needs_password(),
+                FieldId::Bits => self.mode() == Mode::Lsb,
+                FieldId::Strength => self.mode() == Mode::Robust,
+                FieldId::Quality => {
+                    self.mode() == Mode::Robust
+                        || (self.mode() == Mode::Meta && !self.format().codec().has_lossless())
+                }
+                _ => true,
+            },
+            // Where a copy goes only matters when a copy is being made.
+            Tab::Remove => match id {
+                FieldId::Output | FieldId::Overwrite => {
+                    self.value(FieldId::Destination) == DESTINATION_COPY
+                }
+                _ => true,
+            },
+            Tab::Reveal | Tab::Inspect => true,
         }
     }
 
@@ -376,7 +422,7 @@ impl App {
             KeyCode::Char('c' | 'q') if ctrl => self.quit = true,
             KeyCode::Char('n') if ctrl => self.switch_tab(1),
             KeyCode::Char('p') if ctrl => self.switch_tab(-1),
-            KeyCode::F(n @ 1..=3) => self.tab = Tab::ALL[usize::from(n) - 1],
+            KeyCode::F(n @ 1..=4) => self.tab = Tab::ALL[usize::from(n) - 1],
             KeyCode::Tab | KeyCode::Down => self.move_focus(1),
             KeyCode::BackTab | KeyCode::Up => self.move_focus(-1),
             KeyCode::Enter => self.submit(),
@@ -435,7 +481,7 @@ impl App {
             && katydid_core::check_supported(self.format(), self.mode()).is_err()
         {
             if id == FieldId::Mode {
-                let format = Format::ALL
+                let format = Format::writable()
                     .iter()
                     .position(|&f| katydid_core::check_supported(f, self.mode()).is_ok());
                 self.select(FieldId::Format, format.unwrap_or(0));
@@ -463,6 +509,7 @@ impl App {
         let job = match self.tab {
             Tab::Hide => self.hide_job(),
             Tab::Reveal => self.reveal_job(),
+            Tab::Remove => self.remove_job(),
             Tab::Inspect => self.inspect_job(),
         };
         match job {
@@ -478,13 +525,16 @@ impl App {
     }
 
     fn hide_job(&self) -> Result<Job, String> {
-        let cover = required_path(self.value(FieldId::Cover), "Choose a cover image.")?;
         let options = HideOptions {
             format: self.format(),
             mode: self.mode(),
             cipher: self.cipher(),
             kdf: KdfCost::PRESETS[self.field(FieldId::Kdf).index()].1,
             compression: Compression::ALL[self.field(FieldId::Compression).index()],
+            media_type: match self.value(FieldId::MediaType).trim() {
+                "" => None,
+                stated => Some(katydid_core::MediaType::parse(stated).map_err(|e| e.to_string())?),
+            },
             lsb_bits: self.value(FieldId::Bits).parse().unwrap_or(1),
             quality: self
                 .value(FieldId::Quality)
@@ -496,36 +546,19 @@ impl App {
         let note = if note_file.is_empty() {
             NoteSource::Text(self.value(FieldId::NoteText).to_string())
         } else {
-            NoteSource::File(expand(note_file))
+            NoteSource::File(note_file.into())
         };
-        let password = Zeroizing::new(self.value(FieldId::Password).as_bytes().to_vec());
-        if options.cipher.needs_password() && password.is_empty() {
-            return Err(format!(
-                "{} needs a password (or set the cipher to None).",
-                options.cipher.label()
-            ));
-        }
-        let output = match self.value(FieldId::Output).trim() {
-            "" => files::default_output(&cover, options.format),
-            given => {
-                let path = expand(given);
-                if Format::from_path(&path) != Some(options.format) {
-                    return Err(format!(
-                        "The output must end in .{} to match the format.",
-                        options.format.id()
-                    ));
-                }
-                path
-            }
-        };
-        let request = HideRequest {
-            cover,
-            output,
+        // The shared layer decides what is valid and where the output goes.
+        let request = HideForm {
+            cover: self.value(FieldId::Cover).to_string(),
+            output: self.value(FieldId::Output).to_string(),
             note,
-            password,
+            password: Zeroizing::new(self.value(FieldId::Password).as_bytes().to_vec()),
             options,
             overwrite: self.value(FieldId::Overwrite) == "Yes",
-        };
+        }
+        .plan()
+        .map_err(|e| e.to_string())?;
         Ok(Box::new(move || match files::hide_file(&request) {
             Ok(report) => Outcome::Hidden {
                 report,
@@ -541,7 +574,7 @@ impl App {
         let password = Zeroizing::new(self.value(FieldId::Password).as_bytes().to_vec());
         let save_to = Some(self.value(FieldId::SaveTo).trim())
             .filter(|s| !s.is_empty())
-            .map(expand);
+            .map(files::expand);
         let overwrite = self.value(FieldId::Overwrite) == "Yes";
         Ok(Box::new(move || {
             let found = match files::reveal_file(&image, &password) {
@@ -554,7 +587,7 @@ impl App {
                     .parent()
                     .filter(|p| !p.as_os_str().is_empty())
                     .unwrap_or(Path::new("."));
-                match files::save_note(&found.note, save_to.as_deref(), dir, overwrite) {
+                match files::save_note(&found, save_to.as_deref(), dir, overwrite) {
                     Ok(path) => Some(path),
                     Err(e) => return Outcome::Failed(e.to_string()),
                 }
@@ -568,16 +601,39 @@ impl App {
         }))
     }
 
+    fn remove_job(&self) -> Result<Job, String> {
+        let target = if self.value(FieldId::Destination) == DESTINATION_IN_PLACE {
+            RemoveTarget::InPlace
+        } else {
+            RemoveTarget::SaveAs(self.value(FieldId::Output).to_string())
+        };
+        let request = RemoveForm {
+            image: self.value(FieldId::Image).to_string(),
+            target,
+            password: Zeroizing::new(self.value(FieldId::Password).as_bytes().to_vec()),
+            quality: self
+                .value(FieldId::Quality)
+                .parse()
+                .unwrap_or(katydid_core::DEFAULT_QUALITY),
+            overwrite: self.value(FieldId::Overwrite) == "Yes",
+        }
+        .plan()
+        .map_err(|e| e.to_string())?;
+        Ok(Box::new(move || match files::remove_file(&request) {
+            Ok(report) => Outcome::Removed {
+                report,
+                output: request.output.clone(),
+                in_place: request.in_place,
+            },
+            Err(e) => Outcome::Failed(e.to_string()),
+        }))
+    }
+
     fn inspect_job(&self) -> Result<Job, String> {
         let image = required_path(self.value(FieldId::Image), "Choose an image to examine.")?;
-        Ok(Box::new(move || {
-            let info = std::fs::read(&image)
-                .map_err(|e| format!("{}: {e}", image.display()))
-                .and_then(|bytes| katydid_core::inspect(&bytes).map_err(|e| e.to_string()));
-            match info {
-                Ok(info) => Outcome::Inspected(Box::new(info)),
-                Err(e) => Outcome::Failed(e),
-            }
+        Ok(Box::new(move || match files::inspect_file(&image) {
+            Ok(info) => Outcome::Inspected(Box::new(info)),
+            Err(e) => Outcome::Failed(e.to_string()),
         }))
     }
 
@@ -625,138 +681,49 @@ impl App {
 
 type Job = Box<dyn FnOnce() -> Outcome + Send>;
 
+/// Turn a job's outcome into the result panel. The sentences come from the
+/// engine's `report` module, the same ones the other frontends show; this
+/// only decides which are highlighted.
 fn describe(outcome: Outcome) -> Output {
     let mut out = Output::default();
-    let mut line = |tone, text: String| out.lines.push((tone, text));
+    // The first line of a report is the outcome, the rest is detail.
+    let mut report = |lines: Vec<String>| {
+        for (i, text) in lines.into_iter().enumerate() {
+            out.lines
+                .push((if i == 0 { Tone::Good } else { Tone::Plain }, text));
+        }
+    };
     match outcome {
-        Outcome::Failed(message) => line(Tone::Bad, message),
+        Outcome::Failed(message) => out.lines.push((Tone::Bad, message)),
         Outcome::Hidden {
-            report,
+            report: hidden,
             output,
             requested,
         } => {
-            line(Tone::Good, format!("Hidden in {}", output.display()));
-            line(
-                Tone::Plain,
-                format!(
-                    "{}  {} x {}  {}  {}",
-                    report.format, report.width, report.height, report.mode, report.cipher
-                ),
-            );
-            line(
-                Tone::Plain,
-                match report.capacity_bytes {
-                    Some(capacity) => {
-                        format!("Used {} of {} bytes", report.embedded_bytes, capacity)
-                    }
-                    None => format!("Embedded {} bytes", report.embedded_bytes),
-                },
-            );
-            line(
-                Tone::Plain,
-                format!("Note: {}", report.compression_summary()),
-            );
-            if let Some(quality) = report.quality {
-                let strength = report
-                    .strength
-                    .map(|s| format!(", strength {s}"))
-                    .unwrap_or_default();
-                line(
-                    Tone::Plain,
-                    format!("Written at quality {quality}{strength}"),
-                );
-            }
-            let raised = report.mode == Mode::Robust
-                && (report.quality != Some(requested.quality)
-                    || report.strength != Some(requested.strength));
-            if raised {
-                line(
-                    Tone::Plain,
-                    "Quality or strength was raised so the note survives encoding.".into(),
-                );
-            }
+            report(report::hide_lines(&hidden, &output, &requested));
         }
         Outcome::Revealed { found, saved } => {
-            let detail = match (found.mode, found.detail) {
-                (Mode::Lsb, Some(bits)) => format!(", {bits} bit(s) per sample"),
-                (Mode::Robust, Some(strength)) => format!(", strength {strength}"),
-                _ => String::new(),
-            };
-            line(
-                Tone::Good,
-                format!("Found a note: {}{detail}, {}", found.mode, found.cipher),
-            );
-            line(Tone::Plain, format!("Compression: {}", found.compression));
+            report(report::reveal_lines(&found));
             if let Some(path) = &saved {
-                line(
-                    Tone::Good,
-                    format!(
-                        "Saved {} bytes to {}",
-                        found.note.data.len(),
-                        path.display()
-                    ),
-                );
+                out.lines
+                    .push((Tone::Good, report::saved_line(&found, path)));
             }
-            match &found.note.kind {
-                NoteKind::Text => {
-                    out.note = Some(String::from_utf8_lossy(&found.note.data).into_owned())
-                }
-                NoteKind::File { name } => out
-                    .lines
-                    .push((Tone::Plain, format!("It is a file: {name}"))),
+            if found.note.kind == NoteKind::Text {
+                out.note = Some(String::from_utf8_lossy(&found.note.data).into_owned());
             }
         }
-        Outcome::Inspected(info) => {
-            let alpha = if info.has_alpha {
-                ", has transparency"
-            } else {
-                ""
-            };
-            line(
-                Tone::Good,
-                format!(
-                    "{}  {} x {}{alpha}",
-                    info.source_format, info.width, info.height
-                ),
-            );
-            line(Tone::Plain, "Capacity in bytes of embedded data:".into());
-            for (i, n) in info.lsb_bytes.iter().enumerate() {
-                line(
-                    Tone::Plain,
-                    format!(
-                        "  Lossless, {} bit(s) per sample   {n:>10}   (WebP only)",
-                        i + 1
-                    ),
-                );
-            }
-            for (i, n) in info.robust_bytes.iter().enumerate() {
-                line(
-                    Tone::Plain,
-                    format!("  Lossy, strength {}               {n:>10}", i + 1),
-                );
-            }
-            line(
-                Tone::Plain,
-                "  Container                        unlimited".into(),
-            );
+        Outcome::Removed {
+            report: removed,
+            output,
+            in_place,
+        } => {
+            report(report::remove_lines(&removed, &output, in_place));
         }
+        Outcome::Inspected(info) => report(report::inspect_lines(&info)),
     }
     out
 }
 
 fn required_path(value: &str, missing: &str) -> Result<PathBuf, String> {
-    match value.trim() {
-        "" => Err(missing.to_string()),
-        path => Ok(expand(path)),
-    }
-}
-
-/// Expand a leading `~/`; the shell is not there to do it for us.
-fn expand(path: &str) -> PathBuf {
-    if let Some(rest) = path.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
-    }
-    PathBuf::from(path)
+    files::required(value, missing).map_err(|e| e.to_string())
 }

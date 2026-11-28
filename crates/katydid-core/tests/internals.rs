@@ -209,19 +209,31 @@ fn truncated_bodies_are_errors_not_panics() {
 #[test]
 fn frames_round_trip_and_reject_corruption() {
     let note = Note::file("a.txt", b"hello hello hello hello hello hello".to_vec());
-    let frame = note::seal_frame(&note, Cipher::None, b"", KdfCost::LIGHT, Compression::Auto)
-        .unwrap()
-        .0;
+    let frame = note::seal_frame(
+        &note,
+        Cipher::None,
+        b"",
+        KdfCost::LIGHT,
+        Compression::Default,
+        None,
+    )
+    .unwrap()
+    .0;
     assert_eq!(&frame[..4], b"KTYD");
     let header = Header::parse(&frame).unwrap();
     assert_eq!(header.cipher, Cipher::None);
     assert_eq!(frame.len(), note::HEADER_LEN + header.rest_len());
-    let (opened, cipher, compression) = note::open_frame(&frame, b"").unwrap();
-    assert_eq!((opened, cipher), (note, Cipher::None));
+    let opened = note::open_frame(&frame, b"").unwrap();
+    assert_eq!((opened.note, opened.cipher), (note, Cipher::None));
     assert_ne!(
-        compression,
-        Compression::Auto,
+        opened.compression,
+        Compression::Default,
         "a stored note names a real algorithm"
+    );
+    assert_eq!(
+        opened.media_type.mime(),
+        "text/plain",
+        "a.txt holding prose"
     );
 
     for i in 0..frame.len() {
@@ -243,7 +255,8 @@ fn a_frame_cannot_be_relabelled_as_another_cipher() {
         Cipher::ChaCha20Poly1305,
         b"pw",
         KdfCost::LIGHT,
-        Compression::Auto,
+        Compression::Default,
+        None,
     )
     .unwrap()
     .0;
@@ -267,7 +280,8 @@ fn headers_reject_bad_magic_version_and_cipher() {
         Cipher::None,
         b"",
         KdfCost::LIGHT,
-        Compression::Auto,
+        Compression::Default,
+        None,
     )
     .unwrap()
     .0;
@@ -342,13 +356,24 @@ fn ecc_corrects_scattered_errors_and_gives_up_cleanly_on_too_many() {
 fn formats_parse_sniff_and_name_themselves() {
     assert_eq!(Format::parse("webp"), Some(Format::WebP));
     assert_eq!(Format::parse(".AVIF"), Some(Format::Avif));
-    assert_eq!(Format::parse("png"), None);
+    assert_eq!(Format::parse("png"), Some(Format::Png));
+    assert_eq!(Format::parse("jpg"), Some(Format::Jpeg));
+    assert_eq!(Format::parse("JPEG"), Some(Format::Jpeg));
+    assert_eq!(Format::parse("gif"), None);
+    assert_eq!(Format::Jpeg.codec().extensions()[0], "jpg");
     assert_eq!(
         Format::from_path("a/b/photo.WebP".as_ref()),
         Some(Format::WebP)
     );
     assert_eq!(Format::from_path("photo".as_ref()), None);
-    assert_eq!(Format::sniff(&common::png(8, 8)), None);
+    assert_eq!(Format::sniff(&common::png(8, 8)), Some(Format::Png));
+    assert_eq!(
+        Format::sniff(&common::encode(
+            &common::pixels(8, 8),
+            image::ImageFormat::Jpeg
+        )),
+        Some(Format::Jpeg)
+    );
     assert_eq!(Format::sniff(b""), None);
     assert_eq!(Format::WebP.to_string(), "WebP");
     assert_eq!(katydid_core::codec::describe(&common::png(8, 8)), "PNG");
@@ -363,7 +388,7 @@ fn formats_parse_sniff_and_name_themselves() {
 #[test]
 fn every_codec_keeps_its_contract() {
     let img = common::pixels(48, 40);
-    for format in Format::ALL {
+    for format in Format::writable() {
         let codec = format.codec();
         assert!(codec.has_lossy() || codec.has_lossless());
         if codec.has_lossless() {
@@ -380,7 +405,17 @@ fn every_codec_keeps_its_contract() {
                 Err(Error::Unsupported(_))
             ));
         }
-        let file = codec.encode_lossy(&img, 80).unwrap();
+        if !codec.has_lossy() {
+            assert!(matches!(
+                codec.encode_lossy(&img, 80),
+                Err(Error::Unsupported(_))
+            ));
+        }
+        let file = if codec.has_lossy() {
+            codec.encode_lossy(&img, 80).unwrap()
+        } else {
+            codec.encode_lossless(&img).unwrap()
+        };
         assert!(codec.sniff(&file));
         assert_eq!(Format::sniff(&file), Some(format));
         assert!(
