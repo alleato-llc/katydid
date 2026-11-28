@@ -1,0 +1,545 @@
+/* katydid landing page styles. Two themes via the `data-theme` attribute, set
+   before first paint by the inline script in Layout.astro; with no stored
+   choice it follows the system.
+
+   The theme is the sibling dorado site's, value for value, so the family of
+   sites reads as one: warm sand and deep teal in light, deep sea and aqua in
+   dark, with a gold accent for badges, numbers and callouts. Change a color
+   there and here together. Structure and class names are shared with dorado
+   and foxtrot; the screenshot, terminal and `.fine` rules are this site's. */
+
+:root,
+:root[data-theme="light"] {
+  --bg: #fbf7ef;
+  --surface: #f1ead9;
+  --text: #14323b;
+  --muted: #51676c;
+  --faint: #85979b;
+  --accent: #1f8fb5;
+  --gold: #c8901a;
+  --border: rgba(20, 50, 59, 0.12);
+  --shadow: rgba(20, 50, 59, 0.07);
+}
+
+:root[data-theme="dark"] {
+  --bg: #0f1b22;
+  --surface: #16262e;
+  --text: #e8f0f1;
+  --muted: #9fc0c9;
+  --faint: #5f7b83;
+  --accent: #38c0e8;
+  --gold: #f0c24b;
+  --border: rgba(232, 240, 241, 0.1);
+  --shadow: rgba(0, 0, 0, 0.35);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  overflow-x: clip;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.65 system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  transition: background 0.2s ease, color 0.2s ease;
+  overflow-x: clip;
+}
+
+code,
+pre,
+.mono {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.92em;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+.wrap {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 0 1.25rem;
+}
+
+/* ---------- header ---------- */
+
+header.site {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: color-mix(in srgb, var(--bg) 85%, transparent);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+}
+
+header.site .wrap {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  height: 3.25rem;
+}
+
+.wordmark {
+  font-weight: 650;
+  color: var(--text);
+  letter-spacing: 0.01em;
+}
+
+.wordmark .fin {
+  color: var(--gold);
+  margin: 0 0.15rem;
+}
+
+.wordmark:hover {
+  text-decoration: none;
+}
+
+header.site nav {
+  display: flex;
+  gap: 1.1rem;
+  margin-left: auto;
+  font-size: 0.92rem;
+}
+
+header.site nav a {
+  color: var(--muted);
+}
+
+.theme-toggle {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 8px;
+  width: 2rem;
+  height: 2rem;
+  font-size: 0.95rem;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.theme-toggle:hover {
+  color: var(--text);
+}
+
+/* ---------- hero ---------- */
+
+.hero {
+  text-align: center;
+  padding: 4.5rem 0 3rem;
+}
+
+.eyebrow {
+  display: inline-block;
+  font-size: 0.78rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.3rem 0.8rem;
+  margin-bottom: 1.4rem;
+}
+
+.hero h1 {
+  font-size: clamp(2.6rem, 8vw, 4rem);
+  margin: 0 0 0.5rem;
+  letter-spacing: -0.02em;
+}
+
+.hero .tagline {
+  font-size: clamp(1.1rem, 3vw, 1.4rem);
+  color: var(--text);
+  font-weight: 600;
+  margin: 0 0 1rem;
+}
+
+.hero p.lead {
+  max-width: 36rem;
+  margin: 0 auto 1.8rem;
+  color: var(--muted);
+}
+
+.cta {
+  display: flex;
+  gap: 0.75rem;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.btn {
+  display: inline-block;
+  padding: 0.6rem 1.2rem;
+  border-radius: 10px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+}
+
+.btn.primary {
+  background: var(--accent);
+  color: #fff;
+  border-color: transparent;
+}
+
+.btn.primary:hover {
+  text-decoration: none;
+  filter: brightness(1.05);
+}
+
+.btn.ghost {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.btn.ghost:hover {
+  text-decoration: none;
+  border-color: var(--accent);
+}
+
+/* ---------- sections ---------- */
+
+section {
+  padding: 2.5rem 0;
+  border-top: 1px solid var(--border);
+}
+
+section h2 {
+  font-size: 1.5rem;
+  margin: 0 0 0.4rem;
+}
+
+section .sub {
+  color: var(--muted);
+  margin: 0 0 1.8rem;
+  max-width: 40rem;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 1rem;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 1.2rem 1.25rem;
+  box-shadow: 0 1px 2px var(--shadow);
+}
+
+.card h3 {
+  margin: 0 0 0.35rem;
+  font-size: 1.05rem;
+}
+
+.card h3 .badge {
+  font: 600 0.7rem/1 ui-monospace, monospace;
+  color: var(--gold);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.2rem 0.4rem;
+  margin-left: 0.5rem;
+  vertical-align: middle;
+}
+
+.card p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.94rem;
+}
+
+.card p.card-langs {
+  margin: 0.7rem 0 0;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border);
+  font: 600 0.72rem/1.2 ui-monospace, monospace;
+  color: var(--gold);
+}
+
+/* layered "how it works" list */
+
+.layers {
+  display: grid;
+  gap: 0.7rem;
+  counter-reset: layer;
+}
+
+.layer {
+  display: flex;
+  gap: 0.9rem;
+  align-items: baseline;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 0.9rem 1.1rem;
+}
+
+.layer::before {
+  counter-increment: layer;
+  content: counter(layer);
+  font: 700 0.85rem/1.6 ui-monospace, monospace;
+  color: var(--bg);
+  background: var(--gold);
+  border-radius: 6px;
+  min-width: 1.6rem;
+  height: 1.6rem;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+
+.layer b {
+  color: var(--text);
+}
+
+.layer span {
+  color: var(--muted);
+}
+
+/* verified list */
+
+.checks {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.checks li {
+  padding-left: 1.7rem;
+  position: relative;
+  color: var(--muted);
+}
+
+.checks li::before {
+  content: "✓";
+  position: absolute;
+  left: 0;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.checks li b {
+  color: var(--text);
+}
+
+/* honesty note */
+
+.note {
+  background: color-mix(in srgb, var(--gold) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--gold) 40%, var(--border));
+  border-radius: 12px;
+  padding: 1.1rem 1.25rem;
+  color: var(--text);
+}
+
+.note b {
+  color: var(--gold);
+}
+
+/* code snippet */
+
+pre.snippet {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1rem 1.15rem;
+  overflow-x: auto;
+  color: var(--text);
+}
+
+/* ---------- comparison table ---------- */
+
+.cmp-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.cmp {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 680px;
+  font-size: 0.86rem;
+}
+
+.cmp th,
+.cmp td {
+  text-align: left;
+  padding: 0.6rem 0.8rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.cmp thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  color: var(--text);
+  font: 600 0.8rem/1.2 ui-monospace, monospace;
+  border-bottom: 2px solid var(--border);
+}
+
+.cmp tbody th {
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cmp tbody td {
+  color: var(--muted);
+}
+
+/* a highlighted row */
+.cmp tr.cmp-ref th,
+.cmp tr.cmp-ref td {
+  background: color-mix(in srgb, var(--gold) 8%, transparent);
+}
+
+.cmp tr.cmp-ref th {
+  color: var(--gold);
+}
+
+.cmp tbody tr:last-child th,
+.cmp tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* Four cards read better as two rows of two than as three and an orphan. */
+.grid.pairs {
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+}
+
+/* ---------- app screenshots (theme-matched) ---------- */
+
+/* Each screenshot exists in a light and a dark capture; only the one matching
+   the page theme is shown. The frame reserves the capture's aspect ratio, so
+   switching theme or loading the image never shifts the layout. */
+.shot-frame {
+  margin: 2.4rem auto 0;
+  width: min(820px, 100%);
+  aspect-ratio: 1620 / 1230;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  box-shadow: 0 14px 44px var(--shadow);
+  background: var(--surface);
+}
+
+.shot-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+:root[data-theme="dark"] .shot-light,
+:root[data-theme="light"] .shot-dark {
+  display: none;
+}
+
+.shot-caption {
+  color: var(--faint);
+  font-size: 0.86rem;
+  text-align: center;
+  margin: 0.8rem 0 0;
+}
+
+/* ---------- terminal block (the TUI, as text) ---------- */
+
+pre.terminal {
+  background: #0f1b22;
+  color: #d5e3e6;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1rem 1.1rem;
+  overflow-x: auto;
+  /* Menlo first, not the page's ui-monospace: the frame is drawn with
+     box-drawing characters, which SF Mono lacks. They would fall back to a
+     font with a different advance and the right-hand border would wander. */
+  font-family: Menlo, "DejaVu Sans Mono", Consolas, "Liberation Mono", monospace;
+  font-size: 0.72rem;
+  line-height: 1.2;
+  margin: 0;
+}
+
+pre.terminal code {
+  font: inherit;
+}
+
+pre.terminal .hl {
+  color: #38c0e8;
+  font-weight: 700;
+}
+
+pre.terminal .dim {
+  color: #6f8b93;
+}
+
+/* A paragraph of fine print under a table or figure. */
+.fine {
+  color: var(--muted);
+  font-size: 0.9rem;
+  margin: 1rem 0 0;
+  max-width: 46rem;
+}
+
+/* ---------- footer ---------- */
+
+footer.site {
+  border-top: 1px solid var(--border);
+  margin-top: 1rem;
+  padding: 2rem 0;
+  color: var(--faint);
+  font-size: 0.88rem;
+}
+
+footer.site .wrap {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+/* ---------- responsive ---------- */
+
+@media (max-width: 600px) {
+  header.site .wrap {
+    flex-wrap: wrap;
+    height: auto;
+    gap: 0.5rem;
+    padding-top: 0.55rem;
+    padding-bottom: 0.55rem;
+  }
+
+  .wordmark {
+    white-space: nowrap;
+  }
+
+  .theme-toggle {
+    margin-left: auto;
+  }
+
+  header.site nav {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.1rem;
+  }
+}

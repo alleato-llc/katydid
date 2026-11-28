@@ -1,0 +1,471 @@
+---
+import Layout from "../layouts/Layout.astro";
+
+// The single source for the repository URL. Update it here once it is published.
+const REPO = "https://github.com/alleato-llc/katydid";
+
+const frontends = [
+  {
+    name: "katydid",
+    badge: "command line",
+    body: "hide, reveal, inspect and list. Results go to stdout and everything else to stderr, so it pipes, and hide, reveal and inspect can answer in JSON. The password comes from a prompt, an environment variable or a file. Nothing is overwritten unless you ask, and the cover image never is.",
+  },
+  {
+    name: "katydid tui",
+    badge: "terminal",
+    body: "The same three jobs as forms you tab through, in the terminal. Only the options the chosen mode uses are shown, and the work runs off the input thread so the screen stays live.",
+  },
+  {
+    name: "katydid-gui",
+    badge: "desktop",
+    body: "A window with a live preview of the image and a meter for how much of its capacity the note will use. It follows the system's light or dark appearance, and on macOS uses a unified title bar and the system window material.",
+  },
+];
+
+// The modes as rows. Capacities are measured on a 1200 x 900 image (the sample
+// cover the repository can generate), not estimated.
+const modeCols = ["Where the note lives", "Output", "Holds (1200 x 900)", "Survives"];
+const modeRows = [
+  {
+    name: "lsb",
+    cells: [
+      "The lowest bit or two of each color value, in an order set by the password",
+      "Lossless WebP",
+      "405,000 bytes (double with 2 bits)",
+      "Lossless copies only",
+    ],
+  },
+  {
+    name: "robust",
+    cells: [
+      "The brightness of small blocks, with Reed-Solomon error correction",
+      "Lossy WebP or AVIF",
+      "6,831 / 1,666 / 407 bytes at strength 1 / 2 / 3",
+      "Its own lossy encoding",
+    ],
+  },
+  {
+    name: "meta",
+    cells: [
+      "A container chunk (WebP) or free box (AVIF), beside the image data",
+      "The cover's own bytes, untouched",
+      "No practical limit",
+      "Byte-exact copies",
+    ],
+  },
+];
+
+// How a note is compressed before it is encrypted. The figures in the
+// section below come from running each choice on the same 530 bytes of
+// repetitive text; they are measured, not typical.
+const compression = [
+  {
+    name: "Auto",
+    badge: "default",
+    body: "Tries all three algorithms and keeps the smallest result. When nothing helps, as with a JPEG or a zip, the note is stored as it is.",
+  },
+  {
+    name: "Brotli",
+    badge: "530 → 45 bytes",
+    body: "Usually the smallest for short text, which is most notes. Auto picked it for the sample.",
+  },
+  {
+    name: "Deflate",
+    badge: "530 → 52 bytes",
+    body: "The algorithm inside zip and gzip. Notes written by the first version of katydid are in it, and still read.",
+  },
+  {
+    name: "Zstandard",
+    badge: "530 → 55 bytes",
+    body: "A modern general-purpose algorithm. Close to the others on text, and the one Auto relies on for very large files.",
+  },
+  {
+    name: "None",
+    badge: "untouched",
+    body: "Stores the bytes exactly as given, for when you would rather nothing transformed them before encryption.",
+  },
+];
+
+const ciphers = [
+  {
+    name: "AES-256-GCM",
+    badge: "default",
+    body: "The standard choice, from the RustCrypto implementation. The default because it is the one here that has had outside scrutiny.",
+  },
+  {
+    name: "ChaCha20-Poly1305",
+    badge: "foxtrot",
+    body: "The RFC 8439 AEAD and its extended-nonce XChaCha20 form, from the sibling foxtrot project's from-scratch implementation. Educational and unaudited.",
+  },
+  {
+    name: "Threefish",
+    badge: "dorado",
+    body: "The sibling dorado project's password container: Threefish at 256, 512 or 1024 bits with a Skein-512 MAC. Educational and unaudited.",
+  },
+  {
+    name: "None",
+    badge: "unencrypted",
+    body: "The note is stored in the clear. It is still scattered and whitened, but by a key every copy of katydid knows unless you give a password.",
+  },
+];
+---
+
+<Layout
+  title="katydid: hide notes in WebP and AVIF images"
+  description="A steganography tool for WebP and AVIF: hide a note or a file in an image and read it back, from the command line, a terminal UI, or a desktop window. Three embedding modes, Argon2id-keyed encryption, and plain statements of what each mode does and does not survive."
+>
+  <section class="hero">
+    <div class="wrap">
+      <span class="eyebrow">Steganography · WebP and AVIF · Rust</span>
+      <h1>katydid</h1>
+      <p class="tagline">Hide a note in a picture. Read it back.</p>
+      <p class="lead">
+        A katydid is the insect that looks like a leaf. This one hides text or a
+        whole file inside a WebP or AVIF image, encrypted under a password, in
+        one of three ways that trade capacity against what the image can go
+        through afterwards. One engine, with a command line, a terminal UI and
+        a desktop window on top.
+      </p>
+      <div class="cta">
+        <a class="btn primary" href={REPO}>View the source</a>
+        <a class="btn ghost" href={`${REPO}/blob/main/README.md`}>Read the docs</a>
+      </div>
+
+      <div class="shot-frame">
+        <img
+          class="shot-light"
+          src="/screenshots/hide-light.png"
+          width="1620"
+          height="1230"
+          alt="The katydid window in the light appearance: a form for the cover image, note, format, mode and cipher, beside a preview of the image and a capacity meter."
+        />
+        <img
+          class="shot-dark"
+          src="/screenshots/hide-dark.png"
+          width="1620"
+          height="1230"
+          alt="The katydid window in the dark appearance: a form for the cover image, note, format, mode and cipher, beside a preview of the image and a capacity meter."
+        />
+      </div>
+      <p class="shot-caption">
+        The desktop window, hiding a note. The picture is a generated sample,
+        not a photograph.
+      </p>
+    </div>
+  </section>
+
+  <section id="frontends">
+    <div class="wrap">
+      <h2>Three frontends, one engine</h2>
+      <p class="sub">
+        Everything that matters is in one library. The frontends parse input,
+        call it, and show the result, so a note hidden from any of them is read
+        by any other.
+      </p>
+      <div class="grid">
+        {
+          frontends.map((f) => (
+            <div class="card">
+              <h3>
+                {f.name}
+                <span class="badge">{f.badge}</span>
+              </h3>
+              <p>{f.body}</p>
+            </div>
+          ))
+        }
+      </div>
+
+      <h3 style="margin: 2rem 0 0.6rem; font-size: 1.05rem;">In the terminal</h3>
+      <pre class="terminal mono"><code><span class="dim">┌ katydid ─────────────────────────────────────────────────────────────────────────┐
+│</span> <span class="hl">F1 Hide</span> <span class="dim">│</span> F2 Reveal <span class="dim">│</span> F3 Inspect                                                 <span class="dim">│
+└──────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────┐
+│</span>  Cover image      ~/Pictures/dusk.png                                            <span class="dim">│
+│</span>  Output                                                                          <span class="dim">│
+│</span>  Note text        Meet at the old oak at noon.                                   <span class="dim">│
+│</span>  Note file                                                                       <span class="dim">│
+│</span>  Format           WebP                                                           <span class="dim">│
+│</span><span class="hl">› Mode             </span>‹ Lossless (pixel LSB) ›                                       <span class="dim">│
+│</span>  Cipher           AES-256-GCM (standard)                                         <span class="dim">│
+│</span>  Password         •••••••                                                        <span class="dim">│
+│</span>  Argon2id cost    standard                                                       <span class="dim">│
+│</span>  Compression      Auto (smallest)                                                <span class="dim">│
+│</span>  Bits per sample  1                                                              <span class="dim">│
+│</span>  Overwrite        No                                                             <span class="dim">│
+└──────────────────────────────────────────────────────────────────────────────────┘
+ Lossless: exact pixels (WebP). Lossy: survives compression. Container: beside the
+ image data.
+┌ Result ──────────────────────────────────────────────────────────────────────────┐
+│Fill in the form and press Enter.                                                 │
+└──────────────────────────────────────────────────────────────────────────────────┘
+ Tab/↑↓ field   ←→ change   Enter run   F1-F3 or ^N/^P tab   ^U clear   Esc quit</span></code></pre>
+    </div>
+  </section>
+
+  <section id="modes">
+    <div class="wrap">
+      <h2>Three places to hide</h2>
+      <p class="sub">
+        Where the note goes decides how much fits and what the image can go
+        through afterwards. Pick by what will happen to the picture next.
+      </p>
+      <div class="cmp-scroll">
+        <table class="cmp">
+          <thead>
+            <tr>
+              <th scope="col">Mode</th>
+              {modeCols.map((c) => <th scope="col">{c}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {
+              modeRows.map((row) => (
+                <tr>
+                  <th scope="row"><code>{row.name}</code></th>
+                  {row.cells.map((c) => (
+                    <td>{c}</td>
+                  ))}
+                </tr>
+              ))
+            }
+          </tbody>
+        </table>
+      </div>
+      <p class="fine">
+        <strong>lsb</strong> moves each color value by at most 1 (3 with two
+        bits) and is WebP only: the Rust AV1 encoder has no true lossless mode,
+        so an AVIF's pixels would not come back exactly.{" "}
+        <strong>robust</strong> is the lossy mode. The writer encodes, decodes
+        its own output and checks the note reads back; if it does not, it
+        raises strength, then quality, and says so.{" "}
+        <strong>meta</strong> changes no pixel and works on any existing WebP
+        or AVIF. Notes are compressed before they are encrypted, and every
+        frontend reports the size before and after; framing plus encryption
+        then add 72 to 246 bytes.
+      </p>
+
+      <div class="shot-frame">
+        <img
+          class="shot-light"
+          src="/screenshots/reveal-light.png"
+          width="1620"
+          height="1230"
+          loading="lazy"
+          alt="The katydid window revealing a note in the light appearance: the recovered text, with the mode and cipher it was found under."
+        />
+        <img
+          class="shot-dark"
+          src="/screenshots/reveal-dark.png"
+          width="1620"
+          height="1230"
+          loading="lazy"
+          alt="The katydid window revealing a note in the dark appearance: the recovered text, with the mode and cipher it was found under."
+        />
+      </div>
+      <p class="shot-caption">
+        Reading needs no settings. Every mode is tried, and the cipher and its
+        cost are read from the note.
+      </p>
+    </div>
+  </section>
+
+  <section id="compression">
+    <div class="wrap">
+      <h2>Compressed the way you choose</h2>
+      <p class="sub">
+        A note is compressed before it is encrypted. A smaller note changes
+        fewer pixels and leaves more room, so the default does the sensible
+        thing; but the choice is yours, and you are told what it did.
+      </p>
+      <div class="grid">
+        {
+          compression.map((c) => (
+            <div class="card">
+              <h3>
+                {c.name}
+                <span class="badge">{c.badge}</span>
+              </h3>
+              <p>{c.body}</p>
+            </div>
+          ))
+        }
+      </div>
+      <pre class="snippet mono" style="margin-top: 1.2rem;"><code>$ katydid hide photo.png --file prose.txt --compress auto
+hid 126 of 405000 bytes in photo.webp (lsb, aes-256-gcm)
+note: 530 bytes, 45 after Brotli (91% smaller)</code></pre>
+      <p class="fine">
+        An algorithm you name is used as asked, even on data it cannot shrink;
+        the report then shows what that cost, and only Auto falls back to
+        storing the note plain. The algorithm is recorded inside the encrypted
+        note, so reading it back needs no flag. Each one runs at its strongest
+        setting: notes are small, and deriving the key takes far longer than
+        compressing.
+      </p>
+    </div>
+  </section>
+
+  <section id="ciphers">
+    <div class="wrap">
+      <h2>Encrypted under a password</h2>
+      <p class="sub">
+        Every cipher is keyed from the password with Argon2id, at a cost you
+        choose (19 MiB, 64 MiB or 256 MiB of memory, or your own figures). The
+        cost travels with the note, so reading it back needs no flag.
+      </p>
+      <div class="grid pairs">
+        {
+          ciphers.map((c) => (
+            <div class="card">
+              <h3>
+                {c.name}
+                <span class="badge">{c.badge}</span>
+              </h3>
+              <p>{c.body}</p>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <section id="layers">
+    <div class="wrap">
+      <h2>How it works</h2>
+      <p class="sub">
+        A note passes through the same few steps whichever mode carries it.
+        None of them is novel; the work is in putting them in the right order.
+      </p>
+      <div class="layers">
+        <div class="layer">
+          <div>
+            <b>The note is packed.</b>
+            <span>
+              {" "}Text, or a file with its name, compressed with the algorithm
+              you choose: Deflate, Zstandard, Brotli, none, or the default,
+              which tries all three and keeps the smallest. A revealed file's
+              name is reduced to a bare name, so a note can never choose the
+              directory it is written to.
+            </span>
+          </div>
+        </div>
+        <div class="layer">
+          <div>
+            <b>It is encrypted and framed.</b>
+            <span>
+              {" "}A key is derived from the password with Argon2id under a fresh
+              random salt. The frame's header is bound to the ciphertext, so a
+              note cannot be relabelled as another cipher.
+            </span>
+          </div>
+        </div>
+        <div class="layer">
+          <div>
+            <b>The password decides where it goes.</b>
+            <span>
+              {" "}A second key, also from the password, shuffles which pixels or
+              blocks carry the bits and whitens the bytes first. Without the
+              password there is no header to find and no order to read in.
+            </span>
+          </div>
+        </div>
+        <div class="layer">
+          <div>
+            <b>A carrier embeds it.</b>
+            <span>
+              {" "}The lossless and lossy carriers work on decoded pixels and know
+              nothing about file formats. Formats sit behind one trait, which is
+              how PNG or JPEG would be added.
+            </span>
+          </div>
+        </div>
+        <div class="layer">
+          <div>
+            <b>The result is checked before you get it.</b>
+            <span>
+              {" "}The image is encoded, decoded again, and the note extracted. A
+              lossy image whose note did not survive is never handed back.
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="verified">
+    <div class="wrap">
+      <h2>How we know it works</h2>
+      <p class="sub">
+        Each layer has its own test suite, driven the way it is really used.
+        None of this is a security claim; it is evidence that the tool does
+        what this page says.
+      </p>
+      <ul class="checks">
+        <li>
+          <b>Every combination round-trips</b>: each supported pairing of
+          format, mode and cipher is hidden and revealed, including notes that
+          fill a cover to its last byte.
+        </li>
+        <li>
+          <b>Failure is checked too</b>: a wrong password, a clean image, a
+          damaged note and a tampered ciphertext all fail closed, and a wrong
+          password is indistinguishable from an image holding nothing.
+        </li>
+        <li>
+          <b>Hostile input is bounded</b>: an absurd Argon2id cost read from an
+          image is refused before it is paid, inflated size is capped, and a
+          file name carrying a path is stripped.
+        </li>
+        <li>
+          <b>The command line is tested by running it</b>, the terminal UI by
+          key presses against an in-memory terminal, and the window through its
+          state machine and a headless render of the real widgets.
+        </li>
+        <li>
+          <b>Limits are pinned as tests</b>: that a lossless note does not
+          survive lossy re-encoding is asserted, not left to be discovered.
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="source">
+    <div class="wrap">
+      <h2>Build and run</h2>
+      <p class="sub">
+        katydid is a Rust workspace. It builds against sibling checkouts of
+        rime, dorado and foxtrot, and needs the system dav1d library to decode
+        AVIF.
+      </p>
+      <pre class="snippet mono"><code>cargo build --release
+
+# hide a note (prompts for a password), then read it back
+target/release/katydid hide photo.png --text "meet at noon"
+target/release/katydid reveal photo.webp
+
+# a lossy AVIF that still carries a file
+target/release/katydid hide photo.jpg --file plans.pdf --out out.avif
+
+# how much does this image hold?
+target/release/katydid inspect photo.png
+
+# no image to hand? draw the sample cover
+cargo run -p katydid-core --example sample_cover -- target/sample/dusk.png</code></pre>
+
+      <div class="note" style="margin-top: 1.5rem;">
+        <b>Honest by design.</b> Steganography hides that a note exists from
+        someone looking at the picture. It does not replace the encryption
+        underneath, and statistical analysis can detect every method here. The
+        lossy mode survives the one encode katydid does, not another round of
+        compression, a resize or a crop. The container mode is visible to
+        anyone who lists the file's chunks. The foxtrot and dorado ciphers are
+        educational and unaudited.
+      </div>
+
+      <div class="cta" style="justify-content: flex-start; margin-top: 1.5rem;">
+        <a class="btn primary" href={REPO}>Browse the code</a>
+        <a class="btn ghost" href={`${REPO}/blob/main/README.md`}>Read the docs</a>
+      </div>
+    </div>
+  </section>
+</Layout>

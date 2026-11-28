@@ -1,9 +1,13 @@
 #!/bin/sh
-# Regenerate the README screenshots in docs/screenshots/.
+# Regenerate the app screenshots in web/public/screenshots/.
 #
-# Draws the sample cover, hides a note in it, and captures the window's Hide
-# and Reveal screens with the KATYDID_SHOT harness. Everything intermediate
-# goes under target/sample/, which git ignores; only the two PNGs change.
+# The landing page shows each screen in the capture matching its theme, and
+# the README uses two of the same files, so there are four: the Hide and
+# Reveal screens, each in the light and the dark appearance.
+#
+# Draws the sample cover, hides a note in it, and captures the window with the
+# KATYDID_SHOT harness. Everything intermediate goes under target/sample/,
+# which git ignores; only the four PNGs change.
 #
 # The captures are taken from inside target/sample/ with relative paths, so
 # the path fields in the pictures read "Pictures/dusk.png" rather than
@@ -14,7 +18,7 @@ set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work="$root/target/sample"
-shots="$root/docs/screenshots"
+shots="$root/web/public/screenshots"
 password=pw
 
 cd "$root"
@@ -26,14 +30,17 @@ KATYDID_PASSWORD=$password "$root/target/debug/katydid" hide "$work/Pictures/dus
 
 cd "$work"
 gui="$root/target/debug/katydid-gui"
-KATYDID_SHOT="$shots/hide-light.png" KATYDID_SHOT_APPEARANCE=light \
-    KATYDID_SHOT_COVER=Pictures/dusk.png "$gui"
-KATYDID_SHOT="$shots/reveal-dark.png" KATYDID_SHOT_APPEARANCE=dark KATYDID_SHOT_TAB=reveal \
-    KATYDID_SHOT_IMAGE=Pictures/dusk.webp KATYDID_SHOT_PASSWORD=$password "$gui"
+for appearance in light dark; do
+    KATYDID_SHOT="$shots/hide-$appearance.png" KATYDID_SHOT_APPEARANCE=$appearance \
+        KATYDID_SHOT_COVER=Pictures/dusk.png "$gui"
+    KATYDID_SHOT="$shots/reveal-$appearance.png" KATYDID_SHOT_APPEARANCE=$appearance \
+        KATYDID_SHOT_TAB=reveal KATYDID_SHOT_IMAGE=Pictures/dusk.webp \
+        KATYDID_SHOT_PASSWORD=$password "$gui"
+done
 
 # The captures are at the display's pixel density; 1620 wide is plenty for a
-# README and a quarter of the bytes.
-for shot in hide-light reveal-dark; do
+# web page and a quarter of the bytes.
+for shot in hide-light hide-dark reveal-light reveal-dark; do
     sips --resampleWidth 1620 "$shots/$shot.png" >/dev/null
 done
 ls -l "$shots"

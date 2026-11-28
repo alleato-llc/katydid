@@ -5,7 +5,7 @@ frontends: a CLI, a terminal UI, and a desktop GUI.
 
 A katydid is the insect that looks like a leaf.
 
-![The Hide screen: a cover image, the note, format, mode and cipher, with a preview and capacity meter](docs/screenshots/hide-light.png)
+![The Hide screen: a cover image, the note, format, mode and cipher, with a preview and capacity meter](web/public/screenshots/hide-light.png)
 
 ```sh
 katydid hide photo.png -t "meet at noon"     # -> photo.webp (prompts for a password)
@@ -46,9 +46,31 @@ WebP, AVIF, PNG or JPEG; the output is WebP or AVIF.
 cipher and its Argon2id cost from the note. A wrong password and an image
 with nothing in it give the same answer, on purpose.
 
-Notes are compressed before they are embedded when that makes them smaller,
-and framing plus encryption add 72 to 246 bytes depending on the cipher. `katydid inspect`
-shows what a particular image holds.
+## Compression
+
+A note is compressed before it is encrypted, and you choose how
+(`--compress`, or the Compression control in the TUI and GUI):
+
+| choice | what it does |
+|---|---|
+| `auto` (default) | tries all three algorithms and keeps the smallest result, or stores the note as it is when nothing helps |
+| `deflate`, `zstd`, `brotli` | uses exactly that algorithm, even when it makes the note slightly larger |
+| `none` | stores the bytes untouched |
+
+A smaller note changes fewer pixels and leaves more room, so `auto` is the
+right choice unless you have a reason. Every frontend reports what happened:
+
+```
+note: 530 bytes, 45 after Brotli (91% smaller)
+```
+
+The algorithm is recorded inside the encrypted note, so `reveal` needs no
+flag. Already-compressed data (a JPEG, a zip) gains nothing and `auto` stores
+it as it is. Each algorithm runs at its strongest setting; there is no level
+to tune.
+
+After compression, framing and encryption add 72 to 246 bytes depending on
+the cipher. `katydid inspect` shows what a particular image holds.
 
 ## Encryption
 
@@ -92,7 +114,7 @@ switch forms, Esc quits. Only the options the chosen mode uses are shown.
 
 ## The window
 
-![The Reveal screen in the dark appearance, showing a recovered note](docs/screenshots/reveal-dark.png)
+![The Reveal screen in the dark appearance, showing a recovered note](web/public/screenshots/reveal-dark.png)
 
 `katydid-gui` follows the system's light or dark appearance by default (the
 "System" theme: Apple's system colors, bordered fields, system blue). The
@@ -132,7 +154,8 @@ the screenshots above):
 cargo run -p katydid-core --example sample_cover -- target/sample/dusk.png
 ```
 
-`scripts/screenshots.sh` rebuilds the README's two screenshots from it.
+`scripts/screenshots.sh` rebuilds the app screenshots from it (used here and
+on the landing page).
 
 ## Layout
 
@@ -140,6 +163,7 @@ cargo run -p katydid-core --example sample_cover -- target/sample/dusk.png
 - `crates/katydid-cli`: the `katydid` binary.
 - `crates/katydid-tui`: the terminal UI (ratatui), run as `katydid tui`.
 - `crates/katydid-gui`: the `katydid-gui` window (iced, on the `rime` kit).
+- `web`: the landing page (Astro). `cd web && npm install && npm run dev`.
 
 Adding an image format (PNG, JPEG) means implementing one trait; see
 `crates/katydid-core/src/codec/mod.rs`. `CLAUDE.md` lists what must stay true

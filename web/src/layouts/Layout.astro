@@ -1,0 +1,66 @@
+---
+import "../styles/global.css";
+import ThemeToggle from "../components/ThemeToggle.tsx";
+
+interface Props {
+  title: string;
+  description: string;
+}
+
+const { title, description } = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <script is:inline>
+      // Resolve the theme before first paint: a stored choice wins, otherwise
+      // follow the system and keep following it until the user picks.
+      (() => {
+        const saved = localStorage.getItem("katydid-theme");
+        const media = matchMedia("(prefers-color-scheme: dark)");
+        const apply = (mode) => (document.documentElement.dataset.theme = mode);
+        apply(saved ?? (media.matches ? "dark" : "light"));
+        media.addEventListener("change", (e) => {
+          if (!localStorage.getItem("katydid-theme")) {
+            apply(e.matches ? "dark" : "light");
+          }
+        });
+      })();
+    </script>
+  </head>
+  <body>
+    <header class="site">
+      <div class="wrap">
+        <a class="wordmark" href="/">katydid<span class="fin">·</span>🍃</a>
+        <nav>
+          <a href="/#frontends">Frontends</a>
+          <a href="/#modes">Modes</a>
+          <a href="/#compression">Compression</a>
+          <a href="/#ciphers">Ciphers</a>
+          <a href="/#layers">How it works</a>
+          <a href="/#verified">Verified</a>
+        </nav>
+        <ThemeToggle client:load />
+      </div>
+    </header>
+
+    <main id="top">
+      <slot />
+    </main>
+
+    <footer class="site">
+      <div class="wrap">
+        <span>katydid: the insect that looks like a leaf</span>
+        <span>Free, open source, honest about its limits.</span>
+      </div>
+    </footer>
+  </body>
+</html>

@@ -15,6 +15,8 @@ code is arranged and what must stay true.
     default (`Unsupported`), and the affected modes disable themselves.
   - `carrier/`: `lsb`, `robust` (pixel-domain, format-agnostic) and `meta`
     (through `Codec::attach`).
+  - `compress.rs`: the compression choice (auto, none, deflate, zstd,
+    brotli) and its decompression cap.
   - `crypto.rs`: the cipher menu and Argon2id. `keystream.rs`: the stego key,
     whitening, and the keyed slot order. `note.rs`: note encoding and the
     frame. `ecc.rs`: Reed-Solomon for `robust`. `files.rs`: the path-level
@@ -26,6 +28,10 @@ code is arranged and what must stay true.
   `main.rs` turns effects into iced tasks. `native.rs` holds the macOS
   window chrome and background material (no-ops elsewhere). Built on `rime`; read
   `../rime/ICED.md` before writing iced code.
+
+- `web`: the landing page, an Astro site modeled on foxtrot's and dorado's.
+  It has its own `web/CLAUDE.md`; its copy and its capacity table must stay
+  in step with the README.
 
 Sibling path dependencies: `../dorado/rust/crates/dorado-engine`,
 `../foxtrot/rust`, `../rime/rime`. System library: `dav1d`.
@@ -56,12 +62,18 @@ katydid-gui` (options in `crates/katydid-gui/src/shot.rs`).
   the keystream `Domain` values, ECC parameters (`ecc.rs`) and
   `robust::LEVELS` all decide whether old images still read. Changing one
   needs a new frame `VERSION` and a reader for the old one.
+- **Additive format changes do not need a new `VERSION`, but must fail
+  cleanly in old readers.** The compression code lives in bits 1 to 3 of the
+  note's flags; code 1 is deflate, which is bit-identical to the single
+  "deflated" flag of the first notes, so those still read, and an older
+  katydid rejects a zstd or brotli note as "unknown note flags" rather than
+  misreading it. Do not renumber the codes.
 - **Wrong password and "nothing here" are indistinguishable** (`NothingFound`).
   Do not add an error that tells them apart.
 - **Lossy output is verified before it is returned.** `hide` decodes what it
   encoded and extracts the note; never return bytes that skipped this.
 - **Values read from an image are untrusted**: Argon2id cost is bounded before
-  it is paid, inflated size is capped, file names are reduced to a bare name.
+  it is paid, decompressed size is capped (for every algorithm), file names are reduced to a bare name.
 - **No overwrite without consent, and never the cover.** This lives in
   `files.rs`; frontends pass intent, they do not re-implement it.
 - **Passwords**: never in a GUI message, never drawn, never printed.
@@ -79,7 +91,8 @@ katydid-gui` (options in `crates/katydid-gui/src/shot.rs`).
 - Be honest about limits (AVIF has no LSB mode; `robust` survives one encode).
 - No sample images are committed. `crates/katydid-core/examples/sample_cover.rs`
   draws one deterministically, and `scripts/screenshots.sh` uses it to rebuild
-  the two README screenshots in `docs/screenshots/` (run it when the window
-  changes). Never commit a capture of a third-party image or one showing a
+  the four app screenshots in `web/public/screenshots/` (used by the landing
+  page and, two of them, by the README; run it when the window changes).
+  Never commit a capture of a third-party image or one showing a
   home-directory path; the script captures from `target/sample/` with relative
   paths for that reason.
