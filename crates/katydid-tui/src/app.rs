@@ -244,11 +244,11 @@ impl App {
                 Cipher::ALL.iter().map(|c| c.label().to_string()).collect(),
                 Cipher::ALL.iter().position(|&c| c == Cipher::default()).unwrap_or(0),
             ),
-            Field::secret(FieldId::Password, "Password", "Encrypts the note and decides where it is placed. Required unless the cipher is None."),
+            Field::secret(FieldId::Password, "Password", "Encrypts the note and decides where it is placed."),
             Field::choice(
                 FieldId::Kdf,
                 "Argon2id cost",
-                "How expensive each password guess is: light 19 MiB, standard 64 MiB, strong 256 MiB.",
+                "What each password guess costs: light 19 MiB, standard 64 MiB, strong 256 MiB. Revealing tries them in that order.",
                 KdfCost::PRESETS.iter().map(|(n, _)| n.to_string()).collect(),
                 1,
             ),
@@ -395,7 +395,7 @@ impl App {
     fn visible(&self, id: FieldId) -> bool {
         match self.tab {
             Tab::Hide => match id {
-                FieldId::Kdf => self.cipher().needs_password(),
+                FieldId::Kdf | FieldId::Password => self.cipher().needs_password(),
                 FieldId::Bits => self.mode() == Mode::Lsb,
                 FieldId::Strength => self.mode() == Mode::Robust,
                 FieldId::Quality => {
@@ -574,7 +574,12 @@ impl App {
             cover: self.value(FieldId::Cover).to_string(),
             output: self.value(FieldId::Output).to_string(),
             note,
-            password: Zeroizing::new(self.value(FieldId::Password).as_bytes().to_vec()),
+            // A hidden field is not part of the form, whatever it still holds.
+            password: Zeroizing::new(if self.visible(FieldId::Password) {
+                self.value(FieldId::Password).as_bytes().to_vec()
+            } else {
+                Vec::new()
+            }),
             options,
             overwrite: self.value(FieldId::Overwrite) == "Yes",
         }
@@ -730,7 +735,8 @@ fn describe(outcome: Outcome) -> Output {
                     .push((Tone::Good, report::saved_line(&found, path)));
             }
             if found.note.kind == NoteKind::Text {
-                out.note = Some(String::from_utf8_lossy(&found.note.data).into_owned());
+                // Shown on a terminal: escapes in it are displayed, not obeyed.
+                out.note = Some(report::for_terminal(&found.note.data));
             }
         }
         Outcome::Removed {

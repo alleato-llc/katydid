@@ -92,15 +92,11 @@ pub struct HideArgs {
     /// (foxtrot), threefish-256, threefish-512, threefish-1024 (dorado).
     #[arg(short, long, value_parser = parse_cipher, default_value = "aes-256-gcm")]
     pub cipher: Cipher,
-    /// Argon2id cost for the encryption key: light, standard or strong.
+    /// Argon2id cost of each password guess: light (19 MiB), standard
+    /// (64 MiB) or strong (256 MiB). Revealing tries them in that order, so
+    /// a stronger note also takes longer to open.
     #[arg(long, value_parser = parse_kdf, default_value = "standard", value_name = "COST")]
     pub kdf: KdfCost,
-    /// Argon2id memory in MiB (overrides the --kdf preset's).
-    #[arg(long, value_name = "MIB")]
-    pub kdf_memory: Option<u32>,
-    /// Argon2id passes (overrides the --kdf preset's).
-    #[arg(long, value_name = "N")]
-    pub kdf_time: Option<u32>,
     /// What the note holds, as a media type (text/plain, application/json,
     /// image/png, ...). Recorded inside the note and reported by reveal.
     /// Default: detected from the content and the file name.

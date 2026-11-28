@@ -208,22 +208,16 @@ fn an_unencrypted_note_needs_no_password() {
 }
 
 #[test]
-fn an_unencrypted_note_can_still_be_keyed_by_a_password() {
-    // Cipher::None with a password: not encrypted, but placed where only the
-    // password finds it.
+fn a_password_without_a_cipher_is_refused() {
+    // It would only key the whitening, which is the same stream for every
+    // note under that password: two such notes XOR to the XOR of their
+    // texts. A password has to mean encryption.
     let opts = HideOptions {
         cipher: Cipher::None,
         ..fast()
     };
-    let hidden = hide(&png(160, 120), &Note::text("scattered"), PW, &opts).unwrap();
-    assert!(matches!(
-        reveal(&hidden.bytes, b""),
-        Err(Error::NothingFound)
-    ));
-    assert_eq!(
-        reveal(&hidden.bytes, PW).unwrap().note.as_text(),
-        Some("scattered")
-    );
+    let err = hide(&png(160, 120), &Note::text("scattered"), PW, &opts).unwrap_err();
+    assert!(matches!(err, Error::InvalidOption(_)), "{err}");
 }
 
 #[test]
@@ -323,23 +317,17 @@ fn a_probe_sees_open_notes_and_container_notes_and_nothing_else() {
             "{format:?} {mode:?}"
         );
 
-        // Under a password, encrypted or not: the container mode shows that
-        // something is there, and the pixel modes show nothing at all.
+        // Under a password: the container mode shows that something is
+        // there, and the pixel modes show nothing at all.
         let expected = if mode == Mode::Meta {
             Probe::Attached
         } else {
             Probe::NoSign
         };
-        for cipher in [Cipher::Aes256Gcm, Cipher::None] {
-            let locked = hide(&cover, &Note::text("locked"), PW, &opts(cipher))
-                .unwrap()
-                .bytes;
-            assert_eq!(
-                probe(&locked).unwrap(),
-                expected,
-                "{format:?} {mode:?} {cipher:?}"
-            );
-        }
+        let locked = hide(&cover, &Note::text("locked"), PW, &opts(Cipher::Aes256Gcm))
+            .unwrap()
+            .bytes;
+        assert_eq!(probe(&locked).unwrap(), expected, "{format:?} {mode:?}");
     }
     // Bytes that are not an image are an error, as for reveal.
     assert!(matches!(probe(b"junk"), Err(Error::Image(_))));

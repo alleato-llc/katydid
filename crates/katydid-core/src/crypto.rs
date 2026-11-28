@@ -184,26 +184,23 @@ impl KdfCost {
             .unwrap_or("custom")
     }
 
-    /// Bounds on what a *reader* will accept. The cost is read from an
-    /// untrusted image, so without a ceiling a crafted note could ask for
-    /// gigabytes of memory.
-    fn validate(self) -> Result<()> {
-        let ok = (8..=1024 * 1024).contains(&self.memory_kib)
-            && (1..=16).contains(&self.time)
-            && (1..=8).contains(&self.parallelism)
-            && self.memory_kib >= 8 * self.parallelism;
-        if ok {
+    /// Whether this is one of the named presets.
+    pub fn is_preset(self) -> bool {
+        Self::PRESETS.iter().any(|(_, c)| *c == self)
+    }
+
+    /// What a reader accepts: only the presets, since they are all katydid
+    /// writes. The cost is read from an untrusted image, so it is checked
+    /// before it is paid; anything else means the bytes are not a note.
+    fn check_readable(self) -> Result<()> {
+        if self.is_preset() {
             Ok(())
         } else {
-            Err(Error::InvalidOption(format!(
-                "argon2id cost out of range (memory {} KiB, time {}, parallelism {})",
-                self.memory_kib, self.time, self.parallelism
-            )))
+            Err(Error::AuthFailed)
         }
     }
 
     fn derive(self, password: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
-        self.validate()?;
         let params = Params::new(self.memory_kib, self.time, self.parallelism, Some(32))
             .map_err(|e| Error::InvalidOption(format!("argon2 params: {e}")))?;
         let mut key = Zeroizing::new([0u8; 32]);
@@ -239,6 +236,11 @@ pub fn seal(
             cipher.id()
         )));
     }
+    if cipher.needs_password() && !cost.is_preset() {
+        return Err(Error::InvalidOption(
+            "the Argon2id cost must be a preset: light, standard or strong".into(),
+        ));
+    }
     match cipher {
         Cipher::None => Ok(plaintext.to_vec()),
         Cipher::Aes256Gcm | Cipher::XChaCha20Poly1305 | Cipher::ChaCha20Poly1305 => {
@@ -266,7 +268,6 @@ pub fn seal(
             Ok(out)
         }
         Cipher::Threefish256 | Cipher::Threefish512 | Cipher::Threefish1024 => {
-            cost.validate()?;
             let opts = PasswordOptions {
                 variant: threefish_variant(cipher),
                 kdf: KdfParams::Argon2id {
@@ -286,6 +287,12 @@ pub fn seal(
 
 /// Decrypt a body produced by [`seal`].
 pub fn open(cipher: Cipher, password: &[u8], aad: &[u8], body: &[u8]) -> Result<Vec<u8>> {
+    // katydid never encrypts under an empty password, so a frame that asks
+    // for it is not one of ours, and paying for its Argon2id would let a
+    // crafted image spend the reader's memory with no password at all.
+    if cipher.needs_password() && password.is_empty() {
+        return Err(Error::NothingFound);
+    }
     match cipher {
         Cipher::None => Ok(body.to_vec()),
         Cipher::Aes256Gcm | Cipher::XChaCha20Poly1305 | Cipher::ChaCha20Poly1305 => {
@@ -301,7 +308,7 @@ pub fn open(cipher: Cipher, password: &[u8], aad: &[u8], body: &[u8]) -> Result<
                 parallelism: word(2),
             };
             // An out-of-range cost means the bytes are not a note we wrote.
-            cost.validate().map_err(|_| Error::AuthFailed)?;
+            cost.check_readable()?;
             let salt = &body[COST_LEN..COST_LEN + SALT_LEN];
             let nonce = &body[COST_LEN + SALT_LEN..head];
             let key = cost.derive(password, salt)?;
@@ -310,26 +317,25 @@ pub fn open(cipher: Cipher, password: &[u8], aad: &[u8], body: &[u8]) -> Result<
             aead_open(cipher, &key, nonce, &full_aad, &body[head..])
         }
         Cipher::Threefish256 | Cipher::Threefish512 | Cipher::Threefish1024 => {
-            // Refuse a container asking for an absurd KDF cost before paying it.
-            if let Ok(info) = dorado_engine::inspect_bytes(body) {
-                if let KdfParams::Argon2id {
-                    m_cost,
-                    t_cost,
-                    p_cost,
-                } = info.kdf
-                {
-                    KdfCost {
-                        memory_kib: m_cost,
-                        time: t_cost,
-                        parallelism: p_cost,
-                    }
-                    .validate()
-                    .map_err(|_| Error::AuthFailed)?;
-                } else {
-                    // katydid only ever writes Argon2id containers.
-                    return Err(Error::AuthFailed);
-                }
+            // Refuse a container asking for an absurd KDF cost before paying
+            // it. One whose header cannot be read is refused too, rather than
+            // handed to a decryptor that would read it some other way.
+            let info = dorado_engine::inspect_bytes(body).map_err(|_| Error::AuthFailed)?;
+            let KdfParams::Argon2id {
+                m_cost,
+                t_cost,
+                p_cost,
+            } = info.kdf
+            else {
+                // katydid only ever writes Argon2id containers.
+                return Err(Error::AuthFailed);
+            };
+            KdfCost {
+                memory_kib: m_cost,
+                time: t_cost,
+                parallelism: p_cost,
             }
+            .check_readable()?;
             dorado_engine::decrypt_password_bytes_expecting(password, Some(aad), body)
                 .map_err(dorado_err)
         }

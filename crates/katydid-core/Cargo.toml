@@ -18,6 +18,9 @@ aes-gcm = "0.10"
 # Password KDF for the AES and foxtrot ciphers and for the stego key. Same major
 # as dorado-engine's, so the tree carries one copy.
 argon2 = "0.5"
+# The `lsb` stego-key salt: a hash of the image's untouched bits. Already in
+# the tree as argon2's own hash.
+blake2 = "0.10"
 rand = "0.8"
 zeroize = { workspace = true }
 

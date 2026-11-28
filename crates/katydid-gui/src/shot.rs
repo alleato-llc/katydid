@@ -14,7 +14,9 @@
 //!   instead of asking the OS, so a capture does not depend on the machine.
 //! - `KATYDID_SHOT_COVER=<path>`: load a cover on the Hide screen.
 //! - `KATYDID_SHOT_TEXT=<text>`: the note text.
-//! - `KATYDID_SHOT_FORMAT=webp|avif`, `KATYDID_SHOT_MODE=lsb|robust|meta`.
+//! - `KATYDID_SHOT_FORMAT=webp|avif`, `KATYDID_SHOT_MODE=lsb|robust|meta`,
+//!   `KATYDID_SHOT_CIPHER=<cipher id>` (`none` shows the form without its
+//!   password field).
 //! - `KATYDID_SHOT_IMAGE=<path>`: load an image on the Reveal screen and, with
 //!   `KATYDID_SHOT_PASSWORD=<text>`, reveal it.
 //!
@@ -77,6 +79,9 @@ pub fn configure(app: &mut App) {
     }
     if let Some(mode) = var("KATYDID_SHOT_MODE").and_then(|m| Mode::parse(&m)) {
         settle(app, Message::Mode(mode));
+    }
+    if let Some(cipher) = var("KATYDID_SHOT_CIPHER").and_then(|c| katydid_core::Cipher::parse(&c)) {
+        settle(app, Message::Cipher(cipher));
     }
     if let Some(note) = var("KATYDID_SHOT_TEXT") {
         app.note_text

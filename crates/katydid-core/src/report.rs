@@ -175,3 +175,37 @@ pub fn inspect_lines(info: &CoverInfo) -> Vec<String> {
     lines.push("  Container                        unlimited".to_string());
     lines
 }
+
+/// A revealed note made safe to show on a terminal or in a terminal UI.
+///
+/// The note came out of an image someone else may have made, and a terminal
+/// obeys what it is sent: an escape sequence can retitle the window, clear
+/// the screen to fake what came before, or (OSC 52) write the clipboard. So
+/// every control character but newline and tab is shown as an escape
+/// (`\u{1b}`), as are the bidirectional overrides that make text read in a
+/// different order than it is stored, and bytes that are not UTF-8 are shown
+/// as `\xNN`. Bytes going to a pipe or a file are left exact; this is only
+/// for what a person reads.
+pub fn for_terminal(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len());
+    for chunk in data.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if c == '\n' || c == '\t' || !(c.is_control() || is_bidi_control(c)) {
+                out.push(c);
+            } else {
+                out.extend(c.escape_unicode());
+            }
+        }
+        for byte in chunk.invalid() {
+            out.push_str(&format!("\\x{byte:02x}"));
+        }
+    }
+    out
+}
+
+/// The Unicode bidirectional embedding, override and isolate controls, and
+/// the marks: invisible characters that reorder or disguise the text around
+/// them.
+pub(crate) fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}

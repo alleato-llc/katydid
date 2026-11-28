@@ -10,10 +10,11 @@ mod common;
 
 use std::collections::HashSet;
 
+use katydid_core::carrier::meta;
 use katydid_core::codec::Format;
 use katydid_core::compress::{self, Compression};
 use katydid_core::crypto::{self, KdfCost};
-use katydid_core::keystream::{Domain, SlotPicker, StegoKey};
+use katydid_core::keystream::{Domain, Salt, SlotPicker, StegoKey};
 use katydid_core::note::{self, Header, Note};
 use katydid_core::{ecc, Cipher, Error, MediaType};
 use proptest::prelude::*;
@@ -207,6 +208,43 @@ proptest! {
 
     // ---- containers -------------------------------------------------------
 
+    /// No bytes stored as a blob make reading it panic, and a frame attached
+    /// under a key reads back under it and no other.
+    #[test]
+    fn a_meta_blob_never_panics_and_reads_back(data in bytes(200), note in "[ -~]{0,40}") {
+        let (other, v2) = (other_key(), key());
+
+        let _ = meta::open(&data, &v2);
+        let _ = meta::salt_of(&data);
+
+        let (frame, _) = note::seal_frame(&Note::text(note), Cipher::None, b"", KdfCost::LIGHT, Compression::None, None).unwrap();
+        let salt = [7u8; 16];
+        let file = Format::Png.codec().encode_lossless(&image::RgbaImage::new(2, 2)).unwrap();
+        let with = meta::embed(Format::Png.codec(), &file, &v2, &salt, &frame).unwrap();
+        let blobs = Format::Png.codec().attached(&with);
+        prop_assert_eq!(meta::salt_of(&blobs[0]), Some(&salt));
+        prop_assert_eq!(meta::open(&blobs[0], &v2), Some(frame));
+        prop_assert_eq!(meta::open(&blobs[0], &other), None);
+    }
+
+    /// Whatever a note holds, what is shown on a terminal carries no
+    /// control character but newline and tab, and no bidirectional override.
+    #[test]
+    fn a_note_shown_on_a_terminal_cannot_drive_it(data in bytes(300), text in "\\PC{0,40}") {
+        for input in [data, text.into_bytes()] {
+            let shown = katydid_core::report::for_terminal(&input);
+            prop_assert!(shown.chars().all(|c| c == '\n' || c == '\t' || !c.is_control()), "{:?}", shown);
+            let overrides = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+            prop_assert!(!shown.chars().any(overrides), "a bidirectional override got through: {:?}", shown);
+            // Printable text without escapes is shown as it is.
+            if let Ok(plain) = std::str::from_utf8(&input) {
+                if !plain.chars().any(|c| c.is_control() || ('\u{200e}'..='\u{2069}').contains(&c) || c == '\u{061c}') {
+                    prop_assert_eq!(&shown, plain);
+                }
+            }
+        }
+    }
+
     #[test]
     fn walking_an_arbitrary_container_never_panics(data in bytes(600)) {
         for format in Format::ALL {
@@ -335,11 +373,20 @@ proptest! {
     }
 }
 
+fn other_key() -> StegoKey {
+    use std::sync::OnceLock;
+    static KEY: OnceLock<StegoKey> = OnceLock::new();
+    KEY.get_or_init(|| StegoKey::derive(b"another", &Salt::robust(1, 1), KdfCost::LIGHT).unwrap())
+        .clone()
+}
+
 fn key() -> StegoKey {
     use std::sync::OnceLock;
     static KEY: OnceLock<StegoKey> = OnceLock::new();
-    KEY.get_or_init(|| StegoKey::derive(b"properties").unwrap())
-        .clone()
+    KEY.get_or_init(|| {
+        StegoKey::derive(b"properties", &Salt::robust(1, 1), KdfCost::LIGHT).unwrap()
+    })
+    .clone()
 }
 
 // The whole-image path costs an Argon2id run per case, so it gets fewer.
@@ -366,10 +413,11 @@ proptest! {
         if let Some(cut) = cut {
             image.truncate(cut.index(image.len()));
         }
-        let _ = katydid_core::reveal(&image, b"pw");
+        // The notes are open ones, so the damaged frame is really read.
+        let _ = katydid_core::reveal(&image, b"");
         let _ = katydid_core::inspect(&image);
         // Removal walks the same untrusted bytes, and rewrites them.
-        let _ = katydid_core::remove(&image, b"pw", 90);
+        let _ = katydid_core::remove(&image, b"", 90);
     }
 }
 
@@ -433,7 +481,7 @@ fn stego_images() -> &'static [Vec<u8>] {
                     cipher: Cipher::None,
                     ..common::fast()
                 };
-                hide(&cover, &note, b"pw", &opts).unwrap().bytes
+                hide(&cover, &note, b"", &opts).unwrap().bytes
             })
             .collect()
     })

@@ -57,6 +57,12 @@ code is arranged and what must stay true.
 - `crates/katydid-fixtures`: dev-only. Generated test images and data, a
   scratch directory with a cover, and checks that open an output image with
   the `image` crate alone. It must not depend on `katydid-core`.
+- `.claude/skills/katydid`: the agent skill for the CLI (`SKILL.md`) and the
+  library (`references/library.md`). Its commands, flags, JSON shapes and
+  code must match what the build does: after changing the CLI's arguments or
+  output, or the library's public calls and options, update it, and compile
+  its Rust blocks against `katydid-core`. The README and the landing page
+  link to it.
 - `web`: the landing page, an Astro site modeled on foxtrot's and dorado's.
   It has its own `web/CLAUDE.md`; its copy and its capacity table must stay
   in step with the README.
@@ -107,11 +113,15 @@ components *look* is pinned by rime's own golden images, not here.
   atomic (`Disk` writes a temporary beside the destination and renames it):
   a failed or interrupted run must leave the old file or none.
 
-- **The on-image format is a compatibility contract.** The frame layout
-  (`note.rs`), cipher codes, the stego-key salt and cost (`keystream.rs`),
-  the keystream `Domain` values, ECC parameters (`ecc.rs`) and
-  `robust::LEVELS` all decide whether old images still read. Changing one
-  needs a new frame `VERSION` and a reader for the old one.
+- **The on-image format is not frozen yet.** The frame layout (`note.rs`),
+  cipher codes, the stego-key salt and cost (`keystream.rs`), the keystream
+  `Domain` values, ECC parameters (`ecc.rs`) and `robust::LEVELS` all decide
+  whether an image reads. An image is read by the release that wrote it, so
+  these may change between releases; do not add version handling or readers
+  for old layouts (the frame's `VERSION` byte stays at 1). Instead, every
+  change to any of them goes in `CHANGELOG.md` under the coming release,
+  whose "Image format" line then says **breaking**. Version handling may
+  come later, with users; it is a decision to make then, not to anticipate.
 - **Additive format changes do not need a new `VERSION`, but must fail
   cleanly in old readers.** The compression code lives in bits 1 to 3 of the
   note's flags; code 1 is deflate, which is bit-identical to the single
@@ -155,6 +165,14 @@ components *look* is pinned by rime's own golden images, not here.
   pixel carriers overwrite only the slots the frame used, with random bits,
   never zeros.
 - **Passwords**: never in a GUI message, never drawn, never printed.
+- **A password means a cipher.** `Cipher::None` takes no password (`hide`
+  and `HideForm::plan` refuse one): it would only key a whitening stream
+  that repeats for every note under it. A frame claiming a cipher is never
+  decrypted under an empty password, so no image can make `probe` pay for
+  Argon2id.
+- **A revealed note is untrusted text.** A frontend that shows it on a
+  terminal passes it through `report::for_terminal`; one saved to disk goes
+  through `Sink::write_private`.
 
 ## Conventions
 

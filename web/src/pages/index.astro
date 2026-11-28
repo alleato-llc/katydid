@@ -123,7 +123,7 @@ const ciphers = [
   {
     name: "None",
     badge: "unencrypted",
-    body: "The note is stored in the clear. It is still scattered and whitened, but by a key every copy of katydid knows unless you give a password.",
+    body: "The note is stored in the clear, scattered and whitened by a key every copy of katydid knows. It takes no password: one would protect nothing.",
   },
 ];
 ---
@@ -375,8 +375,9 @@ Note: plain text (text/plain), 530 bytes, 45 after Brotli (91% smaller)</code></
       <h2>Encrypted under a password</h2>
       <p class="sub">
         Every cipher is keyed from the password with Argon2id, at a cost you
-        choose (19 MiB, 64 MiB or 256 MiB of memory, or your own figures). The
-        cost travels with the note, so reading it back needs no flag.
+        choose (19 MiB, 64 MiB or 256 MiB of memory). The same cost keys where
+        the note is placed, so it is what every guess at the password costs.
+        Reading it back needs no flag: the three are tried in turn.
       </p>
       <div class="grid pairs">
         {
@@ -439,9 +440,10 @@ Note: plain text (text/plain), 530 bytes, 45 after Brotli (91% smaller)</code></
           <div>
             <b>The password decides where it goes.</b>
             <span>
-              {" "}A second key, also from the password, shuffles which pixels or
-              blocks carry the bits and whitens the bytes first. Without the
-              password there is no header to find and no order to read in.
+              {" "}A second key, also from the password and salted per image,
+              shuffles which pixels or blocks carry the bits, offsets each
+              block's grid, and whitens the bytes first. Without the password
+              there is no header to find and no order to read in.
             </span>
           </div>
         </div>
@@ -623,9 +625,19 @@ cargo run -p katydid-core --example sample_cover -- target/sample/dusk.png</code
         educational and unaudited.
       </div>
 
+      <p style="margin-top: 1.5rem;">
+        <b>With an AI agent.</b> The repository includes a skill that teaches
+        agents such as Claude Code to hide and reveal notes with the command
+        line and the katydid-core library, including how to give the password
+        when there is no terminal to prompt at. Claude Code finds it on its
+        own inside the repository; copy it into <code>~/.claude/skills/</code>
+        to use it anywhere.
+      </p>
+
       <div class="cta" style="justify-content: flex-start; margin-top: 1.5rem;">
         <a class="btn primary" href={REPO}>Browse the code</a>
         <a class="btn ghost" href={`${REPO}/blob/main/README.md`}>Read the docs</a>
+        <a class="btn ghost" href={`${REPO}/tree/main/.claude/skills/katydid`}>Agent skill</a>
       </div>
     </div>
   </section>

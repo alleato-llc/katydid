@@ -38,6 +38,9 @@ pub mod note;
 pub mod report;
 pub mod storage;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use image::RgbaImage;
 
 pub use carrier::Mode;
@@ -49,7 +52,7 @@ pub use media::MediaType;
 pub use note::{Note, NoteKind};
 
 use carrier::{lsb, meta, robust};
-use keystream::StegoKey;
+use keystream::{Salt, StegoKey};
 
 /// Default lossy quality.
 pub const DEFAULT_QUALITY: u8 = 90;
@@ -67,7 +70,8 @@ pub struct HideOptions {
     pub mode: Mode,
     /// Encryption.
     pub cipher: Cipher,
-    /// Argon2id cost for the cipher key.
+    /// Argon2id cost of the password: of the cipher key and of the stego
+    /// key that places the note. One of the presets.
     pub kdf: KdfCost,
     /// How the note's content is compressed before it is encrypted.
     pub compression: Compression,
@@ -194,11 +198,11 @@ pub struct Revealed {
 /// Hide `note` in `cover`, returning the stego image.
 ///
 /// `cover` may be WebP, AVIF, PNG or JPEG; the output is always
-/// `opts.format`. `password` may be empty only with [`Cipher::None`]; when
-/// given, it also keys where the note is placed, so the same password is
-/// needed to find it.
+/// `opts.format`. `password` must be empty with [`Cipher::None`] and given
+/// with every other cipher; it also keys where the note is placed, at the
+/// cost `opts.kdf` names, so the same password is needed to find it.
 pub fn hide(cover: &[u8], note: &Note, password: &[u8], opts: &HideOptions) -> Result<Hidden> {
-    validate(opts)?;
+    validate(opts, password)?;
     let codec = opts.format.codec();
     // Fail on the cheap checks before paying for two Argon2 runs.
     if let (Some(why), true) = (codec.missing(), opts.mode != Mode::Meta) {
@@ -224,8 +228,9 @@ pub fn hide(cover: &[u8], note: &Note, password: &[u8], opts: &HideOptions) -> R
         opts.compression,
         opts.media_type.as_ref(),
     )?;
-    let key = StegoKey::derive(password)?;
-
+    // The stego key is what a guessed password is tested against, so it is
+    // paid at the cost the user chose; with no password it is public anyway.
+    let cost = StegoKey::cost_for(password, opts.kdf);
     let mut report = HideReport {
         format: opts.format,
         mode: opts.mode,
@@ -257,19 +262,26 @@ pub fn hide(cover: &[u8], note: &Note, password: &[u8], opts: &HideOptions) -> R
                 report.quality = Some(opts.quality);
                 codec.encode_lossy(&img, opts.quality)?
             };
-            meta::embed(codec, &base, &key, &frame)?
+            let salt = meta::salt_for(&base, &frame);
+            let key = StegoKey::derive(password, &Salt::meta(&salt), cost)?;
+            meta::embed(codec, &base, &key, &salt, &frame)?
         }
         Mode::Lsb => {
             let mut img = codec::decode(cover)?;
             (report.width, report.height) = img.dimensions();
             report.capacity_bytes = Some(lsb::capacity_bytes(&img, opts.lsb_bits));
             report.lsb_bits = Some(opts.lsb_bits);
+            let salt = Salt::lsb(&img);
+            let key = StegoKey::derive(password, &salt, cost)?;
             lsb::embed(&mut img, &key, opts.lsb_bits, &frame)?;
             let bytes = codec.encode_lossless(&img)?;
             // The whole mode rests on the encoder being exact; prove it for
-            // this file rather than assume it.
+            // this file rather than assume it: the reader must see the same
+            // salt and the same frame.
             let back = codec::decode(&bytes)?;
-            if lsb::extract(&back, &key, opts.lsb_bits).as_deref() != Some(&frame[..]) {
+            if Salt::lsb(&back) != salt
+                || lsb::extract(&back, &key, opts.lsb_bits).as_deref() != Some(&frame[..])
+            {
                 return Err(Error::Image(
                     "lossless encoding did not preserve the note".into(),
                 ));
@@ -279,6 +291,7 @@ pub fn hide(cover: &[u8], note: &Note, password: &[u8], opts: &HideOptions) -> R
         Mode::Robust => {
             let img = codec::decode(cover)?;
             (report.width, report.height) = img.dimensions();
+            let key = StegoKey::derive(password, &Salt::robust(img.width(), img.height()), cost)?;
             hide_robust(codec, &img, &key, &frame, opts, &mut report)?
         }
     };
@@ -347,8 +360,7 @@ fn hide_robust(
 /// No options are needed: every carrier and setting is tried, and the cipher
 /// and its Argon2id cost are read from the note itself.
 pub fn reveal(stego: &[u8], password: &[u8]) -> Result<Revealed> {
-    let key = StegoKey::derive(password)?;
-    let (frame, mode, detail) = locate(stego, &key)?;
+    let (frame, mode, detail) = locate(stego, &Keys::new(password))?;
     let opened = note::open_frame(&frame, password)?;
     Ok(Revealed {
         note: opened.note,
@@ -411,10 +423,10 @@ pub fn remove(stego: &[u8], password: &[u8], quality: u8) -> Result<Removed> {
     if !(1..=100).contains(&quality) {
         return Err(Error::InvalidOption("quality must be 1 to 100".into()));
     }
-    let key = StegoKey::derive(password)?;
+    let keys = Keys::new(password);
     // Is there anything to remove? This also turns "not an image" into the
     // right error before anything else is decided.
-    locate(stego, &key)?;
+    locate(stego, &keys)?;
     let format = Format::sniff(stego).ok_or_else(|| {
         Error::Unsupported(format!(
             "this is a {} image; a note can only be removed from a format katydid writes",
@@ -427,21 +439,27 @@ pub fn remove(stego: &[u8], password: &[u8], quality: u8) -> Result<Removed> {
     let mut removed = Vec::new();
     let mut lossy_quality = None;
     while removed.len() < MAX_REMOVALS {
-        if let Some(without) = meta::remove(codec, &bytes, &key) {
+        if let Some(without) = meta::remove(codec, &bytes, &|blob| keys.owns_blob(blob)) {
             bytes = without;
             removed.push(Mode::Meta);
             continue;
         }
         let mut img = codec::decode(&bytes)?;
-        if (1..=lsb::MAX_BITS).any(|bits| lsb::scrub(&mut img, &key, bits)) {
+        let lsb_keys = keys.candidates(&Salt::lsb(&img))?;
+        if lsb_keys
+            .iter()
+            .any(|key| (1..=lsb::MAX_BITS).any(|bits| lsb::scrub(&mut img, key, bits)))
+        {
             bytes = codec.encode_lossless(&img)?;
             removed.push(Mode::Lsb);
             continue;
         }
-        if robust::LEVELS
-            .iter()
-            .any(|&level| robust::scrub(&mut img, &key, level))
-        {
+        let robust_keys = keys.candidates(&Salt::robust(img.width(), img.height()))?;
+        if robust_keys.iter().any(|key| {
+            robust::LEVELS
+                .iter()
+                .any(|&level| robust::scrub(&mut img, key, level))
+        }) {
             // A robust note can outlive conversion to a lossless format;
             // there the scrambled image is simply written exactly.
             if codec.has_lossy() {
@@ -456,7 +474,7 @@ pub fn remove(stego: &[u8], password: &[u8], quality: u8) -> Result<Removed> {
         break;
     }
     // Never hand back an image that still gives the note up.
-    match locate(&bytes, &key) {
+    match locate(&bytes, &keys) {
         Err(Error::NothingFound) => {}
         Ok(_) => {
             return Err(Error::Image(
@@ -478,21 +496,98 @@ pub fn remove(stego: &[u8], password: &[u8], quality: u8) -> Result<Removed> {
     })
 }
 
-fn locate(stego: &[u8], key: &StegoKey) -> Result<(Vec<u8>, Mode, Option<u8>)> {
-    if let Some(format) = Format::sniff(stego) {
-        if let Some(frame) = meta::extract(format.codec(), stego, key) {
-            return Ok((frame, Mode::Meta, None));
+/// The stego keys one password can have hidden a note under, derived when
+/// first asked for and kept: a search that comes back to a salt (as
+/// [`remove`] does, after each removal) pays for it once.
+struct Keys<'a> {
+    password: &'a [u8],
+    derived: RefCell<HashMap<(Salt, KdfCost), StegoKey>>,
+}
+
+impl<'a> Keys<'a> {
+    fn new(password: &'a [u8]) -> Self {
+        Keys {
+            password,
+            derived: RefCell::new(HashMap::new()),
         }
     }
+
+    /// The key under `salt` at `cost`.
+    fn get(&self, salt: &Salt, cost: KdfCost) -> Result<StegoKey> {
+        let id = (salt.clone(), cost);
+        if let Some(key) = self.derived.borrow().get(&id) {
+            return Ok(key.clone());
+        }
+        let key = StegoKey::derive(self.password, salt, cost)?;
+        self.derived.borrow_mut().insert(id, key.clone());
+        Ok(key)
+    }
+
+    /// Every key a note under `salt` could be under: one per cost a writer
+    /// could have chosen, cheapest first.
+    fn candidates(&self, salt: &Salt) -> Result<Vec<StegoKey>> {
+        keystream::ladder(self.password)
+            .iter()
+            .map(|&cost| self.get(salt, cost))
+            .collect()
+    }
+
+    /// Whether `blob` holds a frame under this password.
+    fn owns_blob(&self, blob: &[u8]) -> bool {
+        meta::salt_of(blob).is_some_and(|salt| {
+            keystream::ladder(self.password).iter().any(|&cost| {
+                self.get(&Salt::meta(salt), cost)
+                    .is_ok_and(|key| meta::open(blob, &key).is_some())
+            })
+        })
+    }
+}
+
+/// Find the frame `keys` can reach in `stego`, and where it was.
+///
+/// The preset ladder: the writer's cost is not recorded anywhere, so each
+/// is tried in rising order, and within a cost every carrier's salt, so a
+/// note under a light key is found before any standard key is paid for. The
+/// container comes first because it needs no decoding.
+fn locate(stego: &[u8], keys: &Keys) -> Result<(Vec<u8>, Mode, Option<u8>)> {
+    let blobs = Format::sniff(stego)
+        .map(|format| format.codec().attached(stego))
+        .unwrap_or_default();
+    for &cost in keystream::ladder(keys.password) {
+        for blob in &blobs {
+            let Some(salt) = meta::salt_of(blob) else {
+                continue;
+            };
+            if let Some(frame) = meta::open(blob, &keys.get(&Salt::meta(salt), cost)?) {
+                return Ok((frame, Mode::Meta, None));
+            }
+        }
+    }
+
     let img = codec::decode(stego)?;
-    for bits in 1..=lsb::MAX_BITS {
-        if let Some(frame) = lsb::extract(&img, key, bits) {
-            return Ok((frame, Mode::Lsb, Some(bits)));
+    let in_pixels = |key: &StegoKey| {
+        for bits in 1..=lsb::MAX_BITS {
+            if let Some(frame) = lsb::extract(&img, key, bits) {
+                return Some((frame, Mode::Lsb, Some(bits)));
+            }
         }
-    }
-    for (i, &level) in robust::LEVELS.iter().enumerate() {
-        if let Some(frame) = robust::extract(&img, key, level) {
-            return Ok((frame, Mode::Robust, Some(i as u8 + 1)));
+        None
+    };
+    let in_blocks = |key: &StegoKey| {
+        for (i, &level) in robust::LEVELS.iter().enumerate() {
+            if let Some(frame) = robust::extract(&img, key, level) {
+                return Some((frame, Mode::Robust, Some(i as u8 + 1)));
+            }
+        }
+        None
+    };
+    let (lsb_salt, robust_salt) = (Salt::lsb(&img), Salt::robust(img.width(), img.height()));
+    for &cost in keystream::ladder(keys.password) {
+        if let Some(found) = in_pixels(&keys.get(&lsb_salt, cost)?) {
+            return Ok(found);
+        }
+        if let Some(found) = in_blocks(&keys.get(&robust_salt, cost)?) {
+            return Ok(found);
         }
     }
     Err(Error::NothingFound)
@@ -522,12 +617,16 @@ pub enum Probe {
 /// find. So [`Probe::NoSign`] means only that, and this tells a caller
 /// nothing that the file's own structure does not already give away.
 pub fn probe(stego: &[u8]) -> Result<Probe> {
-    let key = StegoKey::derive(b"")?;
-    match locate(stego, &key) {
+    match locate(stego, &Keys::new(b"")) {
         Ok((frame, mode, _)) => {
             // Found where an empty password points. It is an open note only
-            // if it also opens with one; a frame under a cipher does not.
-            if note::open_frame(&frame, b"").is_ok() {
+            // if it has no cipher and opens as one. A frame that claims a
+            // cipher is never decrypted here: katydid writes none under an
+            // empty password, and paying for one would let any image make
+            // its viewer run a costly Argon2id just by being looked at.
+            let open = note::Header::parse(&frame).is_some_and(|h| h.cipher == Cipher::None)
+                && note::open_frame(&frame, b"").is_ok();
+            if open {
                 return Ok(Probe::OpenNote(mode));
             }
         }
@@ -653,7 +752,20 @@ pub fn check_supported(format: Format, mode: Mode) -> std::result::Result<(), St
     }
 }
 
-fn validate(opts: &HideOptions) -> Result<()> {
+fn validate(opts: &HideOptions, password: &[u8]) -> Result<()> {
+    if !opts.kdf.is_preset() {
+        return Err(Error::InvalidOption(
+            "the Argon2id cost must be a preset: light, standard or strong".into(),
+        ));
+    }
+    // Without a cipher a password would only key the whitening, which is
+    // the same stream for every note under it: two such notes XOR to the
+    // XOR of their texts. So a password always means encryption.
+    if opts.cipher == Cipher::None && !password.is_empty() {
+        return Err(Error::InvalidOption(
+            "a password needs a cipher: with none, the note is not encrypted".into(),
+        ));
+    }
     if !(1..=lsb::MAX_BITS).contains(&opts.lsb_bits) {
         return Err(Error::InvalidOption(format!(
             "LSB bits must be 1 to {}",

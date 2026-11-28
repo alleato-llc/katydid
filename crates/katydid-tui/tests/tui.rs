@@ -203,8 +203,8 @@ fn the_form_shows_only_the_options_the_chosen_mode_uses() {
     choose(&mut app, FieldId::Cipher, "None");
     assert!(!ids(&app).contains(&FieldId::Kdf));
     assert!(
-        ids(&app).contains(&FieldId::Password),
-        "a password still keys placement"
+        !ids(&app).contains(&FieldId::Password),
+        "without a cipher a password would protect nothing"
     );
 }
 

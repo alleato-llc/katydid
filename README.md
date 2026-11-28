@@ -149,9 +149,12 @@ the cipher. `katydid inspect` shows what a particular image holds.
 
 ## Encryption
 
-Every cipher is keyed from the password with **Argon2id** (`--kdf light |
-standard | strong`, or `--kdf-memory` / `--kdf-time`); the cost travels with
-the note.
+Every cipher is keyed from the password with **Argon2id** at a cost you
+choose: `--kdf light | standard | strong` (19, 64 or 256 MiB). The same cost
+keys where the note is placed, which is what a guessed password is really
+tested against, so it is the price of every guess. Revealing tries the
+three in that order, so a strong note takes longer to open, and a wrong
+password costs all three (about a second here).
 
 | `--cipher` | what |
 |---|---|
@@ -161,8 +164,19 @@ the note.
 | `none` | not encrypted |
 
 The password also decides *where* the note is placed and whitens its bytes, so
-without it the note cannot be located, only suspected. With `--cipher none`
-and no password, anyone with katydid can read it.
+without it the note cannot be located, only suspected. That key is salted per
+image: by a random-looking value stored with a `meta` note, by the image's
+own pixels for `lsb`, and only by the image's size for `robust`, since
+nothing finer survives a lossy encode exactly. Two `robust` images of the
+same size under one password therefore share their placement key.
+
+`--cipher none` takes no password: one would only scatter an unencrypted
+note under a stream that repeats for every note it hides. Anyone with
+katydid can read such a note.
+
+An image is read by the release of katydid that wrote it. Each release's
+entry in [CHANGELOG.md](CHANGELOG.md) says whether images from the release
+before still read.
 
 ## The command line
 
@@ -177,8 +191,10 @@ katydid list                                        # formats, modes, ciphers, K
 
 The password comes from the prompt, `KATYDID_PASSWORD`, or `--password-file`;
 `--password` works but is visible in the process list. Results go to stdout
-and everything else to stderr, and `hide`, `reveal`, `remove` and `inspect`
-take `--json`. Nothing is overwritten without `--force`, and the cover is
+and everything else to stderr; a revealed note printed to a terminal has its
+control characters shown as escapes rather than obeyed (piped, it is exact),
+and one saved to a file is readable by you alone. `hide`, `reveal`, `remove`
+and `inspect` take `--json`. Nothing is overwritten without `--force`, and the cover is
 never overwritten at all; the one way to replace an image is to ask for it
 by name with `remove --in-place`. Output is written atomically: an interrupted run leaves
 the old file or none, never half an image.
@@ -188,6 +204,22 @@ up on after 30 seconds. `--decode-timeout SECONDS` changes that for one
 command and `KATYDID_DECODE_TIMEOUT` for all three frontends; `0` means no
 limit. In the TUI and the window, which keep running, an abandoned decoder
 goes on using a processor core until you quit.
+
+## With an AI agent
+
+The repository ships a skill for agents that read them, such as Claude Code:
+[`.claude/skills/katydid`](.claude/skills/katydid/SKILL.md). It teaches the
+agent to hide, reveal, remove and inspect notes with the `katydid` command
+line, including the parts that are easy to get wrong unattended: there is no
+password prompt without a terminal, so the password has to come from
+`KATYDID_PASSWORD` or `--password-file`, and a wrong password looks exactly
+like an empty image. For Rust code it points to
+[`references/library.md`](.claude/skills/katydid/references/library.md), a
+guide to the `katydid-core` library: depending on it, the calls and options,
+and the errors to match.
+
+Claude Code picks the skill up by itself inside this repository. To use it
+elsewhere, copy the `katydid` folder into `~/.claude/skills/`.
 
 ## The terminal UI
 
@@ -275,11 +307,13 @@ embeds it for its header, window and Dock. After changing it, run
 - `crates/katydid-jxl`: the run-time binding to libjxl's encoder.
 - `crates/katydid-fixtures`: test-only helpers shared by the crates above.
 - `web`: the landing page (Astro). `cd web && npm install && npm run dev`.
+- `.claude/skills/katydid`: the agent skill for the command line and the
+  library (see [With an AI agent](#with-an-ai-agent)).
 
 Adding an image format means implementing one trait; see
 `crates/katydid-core/src/codec/mod.rs`. `CLAUDE.md` lists what must stay true
-when changing the code, chiefly that the on-image format is a compatibility
-contract.
+when changing the code, and `CHANGELOG.md` records each release, including
+whether images from the release before still read.
 
 ## License
 

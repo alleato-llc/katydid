@@ -188,7 +188,12 @@ pub struct Opened {
 /// Reduce a name to a safe final path component of at most 255 bytes.
 fn sanitize_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
-    let mut clean: String = base.chars().filter(|c| !c.is_control()).collect();
+    // Control characters, and the bidirectional controls that can make
+    // `invoice<RLO>fdp.exe` display as `invoiceexe.pdf`.
+    let mut clean: String = base
+        .chars()
+        .filter(|&c| !c.is_control() && !crate::report::is_bidi_control(c))
+        .collect();
     while clean.len() > 255 {
         clean.pop();
     }

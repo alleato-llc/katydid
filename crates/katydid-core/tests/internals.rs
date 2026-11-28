@@ -6,21 +6,26 @@ use std::collections::HashSet;
 
 use katydid_core::codec::Format;
 use katydid_core::crypto::{self, Cipher, KdfCost};
-use katydid_core::keystream::{Domain, SlotPicker, StegoKey};
+use katydid_core::keystream::{Domain, Salt, SlotPicker, StegoKey};
 use katydid_core::note::{self, Header, Note};
 use katydid_core::{ecc, Compression, Error, Mode};
 
 // --- keystream -------------------------------------------------------------
 
+/// A stego key under a fixed salt, for tests of the keystream itself.
+fn key(password: &[u8]) -> StegoKey {
+    StegoKey::derive(password, &Salt::robust(1, 1), KdfCost::LIGHT).unwrap()
+}
+
 #[test]
 fn the_stego_key_is_deterministic_and_password_dependent() {
-    let a: Vec<u64> = SlotPicker::new(&StegoKey::derive(b"pw").unwrap(), Domain::LsbSlots, 1000)
+    let a: Vec<u64> = SlotPicker::new(&key(b"pw"), Domain::LsbSlots, 1000)
         .take(20)
         .collect();
-    let b: Vec<u64> = SlotPicker::new(&StegoKey::derive(b"pw").unwrap(), Domain::LsbSlots, 1000)
+    let b: Vec<u64> = SlotPicker::new(&key(b"pw"), Domain::LsbSlots, 1000)
         .take(20)
         .collect();
-    let c: Vec<u64> = SlotPicker::new(&StegoKey::derive(b"pW").unwrap(), Domain::LsbSlots, 1000)
+    let c: Vec<u64> = SlotPicker::new(&key(b"pW"), Domain::LsbSlots, 1000)
         .take(20)
         .collect();
     assert_eq!(a, b);
@@ -29,7 +34,7 @@ fn the_stego_key_is_deterministic_and_password_dependent() {
 
 #[test]
 fn the_slot_picker_visits_every_slot_exactly_once() {
-    let key = StegoKey::derive(b"pw").unwrap();
+    let key = key(b"pw");
     for total in [0u64, 1, 2, 7, 1000] {
         let seen: Vec<u64> = SlotPicker::new(&key, Domain::LsbSlots, total).collect();
         assert_eq!(seen.len() as u64, total);
@@ -46,7 +51,7 @@ fn the_slot_picker_visits_every_slot_exactly_once() {
 
 #[test]
 fn domains_do_not_share_keystream() {
-    let key = StegoKey::derive(b"pw").unwrap();
+    let key = key(b"pw");
     let a: Vec<u64> = SlotPicker::new(&key, Domain::LsbSlots, 1 << 40)
         .take(8)
         .collect();
@@ -58,7 +63,7 @@ fn domains_do_not_share_keystream() {
 
 #[test]
 fn whitening_is_its_own_inverse_and_hides_the_magic() {
-    let key = StegoKey::derive(b"pw").unwrap();
+    let key = key(b"pw");
     let mut data = b"KTYD and then some plaintext".to_vec();
     key.whiten(Domain::MetaWhiten, &mut data);
     assert_ne!(&data[..4], b"KTYD");
@@ -138,18 +143,57 @@ fn every_byte_of_an_aead_body_is_authenticated() {
 
 #[test]
 fn the_argon2id_cost_travels_with_the_note() {
-    // Sealed with a non-default cost, opened with no cost given at all.
+    // Sealed at a preset other than the default, opened with no cost given.
+    for cipher in Cipher::ALL.into_iter().filter(|c| c.needs_password()) {
+        let body = crypto::seal(cipher, b"pw", KdfCost::LIGHT, b"", b"msg").unwrap();
+        assert_eq!(
+            crypto::open(cipher, b"pw", b"", &body).unwrap(),
+            b"msg",
+            "{cipher:?}"
+        );
+    }
+}
+
+#[test]
+fn only_the_presets_are_written_or_read() {
+    // The reader tries the presets for the stego key, so a cost outside them
+    // could never be found: it is refused when writing...
     let odd = KdfCost {
         memory_kib: 9 * 1024,
         time: 1,
         parallelism: 2,
     };
     for cipher in Cipher::ALL.into_iter().filter(|c| c.needs_password()) {
-        let body = crypto::seal(cipher, b"pw", odd, b"", b"msg").unwrap();
-        assert_eq!(
-            crypto::open(cipher, b"pw", b"", &body).unwrap(),
-            b"msg",
+        assert!(
+            crypto::seal(cipher, b"pw", odd, b"", b"msg").is_err(),
             "{cipher:?}"
+        );
+    }
+    // ...and a body claiming one is not ours.
+    let mut body = crypto::seal(Cipher::Aes256Gcm, b"pw", KdfCost::LIGHT, b"", b"msg").unwrap();
+    body[..4].copy_from_slice(&(9u32 * 1024).to_le_bytes());
+    assert!(matches!(
+        crypto::open(Cipher::Aes256Gcm, b"pw", b"", &body),
+        Err(Error::AuthFailed)
+    ));
+}
+
+#[test]
+fn an_encrypted_body_is_never_opened_under_an_empty_password() {
+    // katydid never writes one, so one is a crafted file; refusing it before
+    // the Argon2id means such a file costs nothing to look at.
+    let mut body = crypto::seal(Cipher::Aes256Gcm, b"pw", KdfCost::LIGHT, b"", b"msg").unwrap();
+    body[..4].copy_from_slice(&(1024u32 * 1024).to_le_bytes()); // 1 GiB
+    body[4..8].copy_from_slice(&16u32.to_le_bytes());
+    for cipher in Cipher::ALL.into_iter().filter(|c| c.needs_password()) {
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            crypto::open(cipher, b"", b"", &body),
+            Err(Error::NothingFound)
+        ));
+        assert!(
+            started.elapsed().as_millis() < 500,
+            "{cipher:?} paid for it"
         );
     }
 }
