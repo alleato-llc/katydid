@@ -543,3 +543,82 @@ footer.site .wrap {
     gap: 0.5rem 1.1rem;
   }
 }
+
+/* The hide and reveal flows, side by side; stacked on a narrow screen. */
+.flow-title {
+  margin: 2.4rem 0 0.4rem;
+  font-size: 1.15rem;
+  color: var(--text);
+}
+
+.flow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 1.2rem;
+  margin: 1.2rem 0 0.8rem;
+}
+
+.lane {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1rem 1.1rem 1.2rem;
+}
+
+.lane h4 {
+  margin: 0 0 0.9rem;
+  font: 700 0.8rem/1 ui-monospace, monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--gold);
+}
+
+.lane ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+
+.lane li {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+  line-height: 1.35;
+}
+
+.lane li b {
+  display: block;
+  color: var(--text);
+  font-size: 0.95rem;
+}
+
+.lane li span {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+/* What goes in and what comes out: outlined in the accent, not filled. */
+.lane li.io {
+  background: transparent;
+  border: 1px dashed var(--accent);
+  color: var(--text);
+  font-size: 0.9rem;
+  text-align: center;
+}
+
+.lane li + li::before {
+  content: "\2193";
+  display: block;
+  height: 1.5rem;
+  margin: -2.05rem 0 0.55rem;
+  text-align: center;
+  line-height: 1.5rem;
+  color: var(--gold);
+  pointer-events: none;
+}
+
+.lane li + li {
+  margin-top: 1.5rem;
+}
