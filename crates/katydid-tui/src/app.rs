@@ -206,6 +206,8 @@ pub struct App {
     pending: Option<(Tab, Receiver<Outcome>)>,
     ticks: usize,
     quit: bool,
+    /// The user changed Format, so it no longer follows the cover.
+    format_touched: bool,
 }
 
 impl Default for App {
@@ -224,10 +226,10 @@ impl App {
         let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let hide = vec![
             Field::text(FieldId::Cover, "Cover image", "The image to hide in: WebP, AVIF, PNG or JPEG. ~ is expanded."),
-            Field::text(FieldId::Output, "Output", "Where to write the result. Blank: the cover's name with the new extension."),
+            Field::text(FieldId::Output, "Output", "Where to write the result. Blank: beside the cover, with -copy added to its name."),
             Field::text(FieldId::NoteText, "Note text", "The text to hide. Ignored if a note file is given."),
             Field::text(FieldId::NoteFile, "Note file", "Hide this file instead of text. Its name is kept for reveal."),
-            Field::choice(FieldId::Format, "Format", "Output format. \u{2190}/\u{2192} to change.", Format::writable().iter().map(|f| f.to_string()).collect(), 0),
+            Field::choice(FieldId::Format, "Format", "The format of the image that is written. It follows the cover until you change it.", Format::writable().iter().map(|f| f.to_string()).collect(), 0),
             Field::choice(
                 FieldId::Mode,
                 "Mode",
@@ -312,6 +314,7 @@ impl App {
             pending: None,
             ticks: 0,
             quit: false,
+            format_touched: false,
         }
     }
 
@@ -463,8 +466,23 @@ impl App {
 
     fn edit(&mut self, change: impl FnOnce(&mut String)) {
         let i = self.focus[self.tab as usize];
+        let id = self.form()[i].id;
         if let Value::Text { text, .. } = &mut self.forms[self.tab as usize][i].value {
             change(text);
+        }
+        // What goes in is what comes out: until the user picks a format,
+        // it follows the cover's as the path is typed.
+        if self.tab == Tab::Hide && id == FieldId::Cover && !self.format_touched {
+            let cover = files::expand(self.value(FieldId::Cover));
+            let format = files::format_for_cover(&cover);
+            let index = Format::writable().iter().position(|&f| f == format);
+            self.select(FieldId::Format, index.unwrap_or(0));
+            if katydid_core::check_supported(self.format(), self.mode()).is_err() {
+                let mode = Mode::ALL
+                    .iter()
+                    .position(|&m| katydid_core::check_supported(self.format(), m).is_ok());
+                self.select(FieldId::Mode, mode.unwrap_or(0));
+            }
         }
     }
 
@@ -473,6 +491,9 @@ impl App {
         let id = self.form()[i].id;
         if let Value::Choice { options, selected } = &mut self.forms[self.tab as usize][i].value {
             *selected = (*selected as isize + step).rem_euclid(options.len() as isize) as usize;
+        }
+        if self.tab == Tab::Hide && id == FieldId::Format {
+            self.format_touched = true;
         }
         // Keep the pair valid: a format with no lossless encoder cannot be
         // left on the lossless mode. Move whichever one the user did not just

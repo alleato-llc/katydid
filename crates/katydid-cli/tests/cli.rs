@@ -167,7 +167,7 @@ fn hide_then_reveal_text_with_defaults() {
     ok(&out);
     assert!(out.stdout.is_empty(), "status belongs on stderr");
     let report = text(&out.stderr);
-    assert!(report.starts_with("Hidden in cover.webp\n"), "{report}");
+    assert!(report.starts_with("Hidden in cover-copy.png\n"), "{report}");
     assert!(
         report.contains("Used 85 of 28800 bytes (Lossless (pixel LSB), AES-256-GCM (standard))"),
         "{report}"
@@ -180,12 +180,12 @@ fn hide_then_reveal_text_with_defaults() {
     // The image: a real WebP, the cover's picture, each sample within one.
     check_image(
         dir.path(),
-        "cover.webp",
-        ImageFormat::WebP,
+        "cover-copy.png",
+        ImageFormat::Png,
         Fidelity::Within(1),
     );
 
-    let out = run(dir.path(), &["reveal", "cover.webp", "-p", "pw"]);
+    let out = run(dir.path(), &["reveal", "cover-copy.png", "-p", "pw"]);
     ok(&out);
     // Piped stdout gets the note's exact bytes: no added newline.
     assert_eq!(out.stdout, b"meet at noon");
@@ -591,10 +591,10 @@ fn a_file_note_is_saved_under_its_own_name() {
             "light",
         ],
     ));
-    check_image(d, "cover.webp", ImageFormat::WebP, Fidelity::Within(1));
+    check_image(d, "cover-copy.png", ImageFormat::Png, Fidelity::Within(1));
     std::fs::remove_file(d.join("plans.bin")).unwrap();
 
-    let out = run(d, &["reveal", "cover.webp", "-p", "pw"]);
+    let out = run(d, &["reveal", "cover-copy.png", "-p", "pw"]);
     ok(&out);
     assert!(out.stdout.is_empty());
     let report = text(&out.stderr);
@@ -610,22 +610,32 @@ fn a_file_note_is_saved_under_its_own_name() {
 
     // Again: refuses to clobber, then obeys --force, -o and "-o -".
     fails(
-        &run(d, &["reveal", "cover.webp", "-p", "pw"]),
+        &run(d, &["reveal", "cover-copy.png", "-p", "pw"]),
         "already exists",
     );
-    ok(&run(d, &["reveal", "cover.webp", "-p", "pw", "--force"]));
     ok(&run(
         d,
-        &["reveal", "cover.webp", "-p", "pw", "-o", "elsewhere.bin"],
+        &["reveal", "cover-copy.png", "-p", "pw", "--force"],
+    ));
+    ok(&run(
+        d,
+        &[
+            "reveal",
+            "cover-copy.png",
+            "-p",
+            "pw",
+            "-o",
+            "elsewhere.bin",
+        ],
     ));
     assert_eq!(std::fs::read(d.join("elsewhere.bin")).unwrap(), payload);
-    let out = run(d, &["reveal", "cover.webp", "-p", "pw", "-o", "-"]);
+    let out = run(d, &["reveal", "cover-copy.png", "-p", "pw", "-o", "-"]);
     assert_eq!(ok(&out).stdout, payload);
     // JSON saves a file note and says where.
     let json = text(
         &ok(&run(
             d,
-            &["reveal", "cover.webp", "-p", "pw", "--json", "--force"],
+            &["reveal", "cover-copy.png", "-p", "pw", "--json", "--force"],
         ))
         .stdout,
     );
@@ -647,12 +657,12 @@ fn the_note_can_come_from_stdin() {
     ));
     check_image(
         dir.path(),
-        "cover.webp",
-        ImageFormat::WebP,
+        "cover-copy.png",
+        ImageFormat::Png,
         Fidelity::Within(1),
     );
     assert_eq!(
-        text(&revealed(dir.path(), "cover.webp", None)),
+        text(&revealed(dir.path(), "cover-copy.png", None)),
         "piped in\nsecond line\n"
     );
 }
@@ -669,20 +679,20 @@ fn passwords_come_from_the_environment_or_a_file() {
         None,
         &env,
     ));
-    let out = run_with(dir.path(), &["reveal", "cover.webp"], None, &env);
+    let out = run_with(dir.path(), &["reveal", "cover-copy.png"], None, &env);
     assert_eq!(text(&ok(&out).stdout), "env");
 
     // The file's first line is the password; the newline is not part of it.
     std::fs::write(dir.path().join("pw.txt"), "from-env\nignored\n").unwrap();
     let out = run(
         dir.path(),
-        &["reveal", "cover.webp", "--password-file", "pw.txt"],
+        &["reveal", "cover-copy.png", "--password-file", "pw.txt"],
     );
     assert_eq!(text(&ok(&out).stdout), "env");
     fails(
         &run(
             dir.path(),
-            &["reveal", "cover.webp", "--password-file", "missing.txt"],
+            &["reveal", "cover-copy.png", "--password-file", "missing.txt"],
         ),
         "missing.txt",
     );
@@ -723,15 +733,15 @@ fn wrong_or_missing_passwords_find_nothing() {
         ],
     ));
     fails(
-        &run(dir.path(), &["reveal", "cover.webp", "-p", "wrong"]),
+        &run(dir.path(), &["reveal", "cover-copy.png", "-p", "wrong"]),
         "no hidden note found",
     );
     fails(
-        &run(dir.path(), &["reveal", "cover.webp"]),
+        &run(dir.path(), &["reveal", "cover-copy.png"]),
         "no hidden note found",
     );
     fails(
-        &run(dir.path(), &["reveal", "cover.webp", "--no-password"]),
+        &run(dir.path(), &["reveal", "cover-copy.png", "--no-password"]),
         "no hidden note found",
     );
     fails(
@@ -756,7 +766,7 @@ fn an_encrypting_hide_without_a_password_is_refused_not_prompted() {
         "needs a password",
     );
     assert!(
-        !dir.path().join("cover.webp").exists(),
+        !dir.path().join("cover-copy.png").exists(),
         "a refused hide writes nothing"
     );
 }
@@ -769,10 +779,10 @@ fn outputs_are_not_overwritten_without_force() {
     let d = dir.path();
     let args = ["hide", "cover.png", "-t", "x", "-c", "none"];
     ok(&run(d, &args));
-    let first = std::fs::read(d.join("cover.webp")).unwrap();
-    fails(&run(d, &args), "cover.webp already exists");
+    let first = std::fs::read(d.join("cover-copy.png")).unwrap();
+    fails(&run(d, &args), "cover-copy.png already exists");
     assert_eq!(
-        std::fs::read(d.join("cover.webp")).unwrap(),
+        std::fs::read(d.join("cover-copy.png")).unwrap(),
         first,
         "the refused run left the file alone"
     );
@@ -780,20 +790,23 @@ fn outputs_are_not_overwritten_without_force() {
         d,
         &["hide", "cover.png", "-t", "y", "-c", "none", "--force"],
     ));
-    assert_eq!(text(&revealed(d, "cover.webp", None)), "y");
+    assert_eq!(text(&revealed(d, "cover-copy.png", None)), "y");
 
-    // A WebP cover's default output is a new name, never the cover itself.
-    ok(&run(d, &["hide", "cover.webp", "-t", "z", "-c", "none"]));
-    assert!(d.join("cover-katydid.webp").exists());
-    let cover = std::fs::read(d.join("cover.webp")).unwrap();
+    // The default output is always a new name, never the cover itself.
+    ok(&run(
+        d,
+        &["hide", "cover-copy.png", "-t", "z", "-c", "none"],
+    ));
+    assert!(d.join("cover-copy-copy.png").exists());
+    let cover = std::fs::read(d.join("cover-copy.png")).unwrap();
     fails(
         &run(
             d,
             &[
                 "hide",
-                "cover.webp",
+                "cover-copy.png",
                 "-o",
-                "cover.webp",
+                "cover-copy.png",
                 "-t",
                 "z",
                 "-c",
@@ -803,7 +816,7 @@ fn outputs_are_not_overwritten_without_force() {
         ),
         "overwrite the cover",
     );
-    assert_eq!(std::fs::read(d.join("cover.webp")).unwrap(), cover);
+    assert_eq!(std::fs::read(d.join("cover-copy.png")).unwrap(), cover);
 }
 
 #[test]
@@ -873,7 +886,7 @@ fn a_failed_hide_leaves_no_file_and_no_temporary_behind() {
     // And a success leaves exactly the one output.
     ok(&run(d, &["hide", "cover.png", "-t", "x", "-c", "none"]));
     let mut after = before.clone();
-    after.push("cover.webp".into());
+    after.push("cover-copy.png".into());
     after.sort();
     assert_eq!(listing(), after);
 }
@@ -931,6 +944,8 @@ fn bad_combinations_are_explained() {
                 "x",
                 "-c",
                 "none",
+                "--format",
+                "webp",
                 "-m",
                 "robust",
                 "--strength",
@@ -1027,12 +1042,12 @@ fn a_note_too_big_for_the_cover_reports_both_sizes() {
     ));
     check_image(
         dir.path(),
-        "cover.webp",
-        ImageFormat::WebP,
+        "cover-copy.png",
+        ImageFormat::Png,
         Fidelity::Identical,
     );
     std::fs::remove_file(dir.path().join("big.bin")).unwrap();
-    ok(&run(dir.path(), &["reveal", "cover.webp"]));
+    ok(&run(dir.path(), &["reveal", "cover-copy.png"]));
     assert_eq!(
         std::fs::read(dir.path().join("big.bin")).unwrap(),
         noise(200_000)
@@ -1064,7 +1079,7 @@ fn custom_argon2id_cost_needs_no_flag_to_read_back() {
             ],
         ));
         assert_eq!(
-            text(&revealed(dir.path(), "cover.webp", Some("pw"))),
+            text(&revealed(dir.path(), "cover-copy.png", Some("pw"))),
             "tuned",
             "{cipher}"
         );
@@ -1165,11 +1180,11 @@ fn compression_is_chosen_reported_and_read_back() {
             choice,
             field(&json, "embedded_bytes").parse::<usize>().unwrap(),
         );
-        check_image(d, "cover.webp", ImageFormat::WebP, Fidelity::Within(1));
+        check_image(d, "cover-copy.png", ImageFormat::Png, Fidelity::Within(1));
 
         // Reveal needs no flag, says what it found, and restores the file.
         std::fs::remove_file(d.join("prose.txt")).unwrap();
-        let json = text(&ok(&run(d, &["reveal", "cover.webp", "--json"])).stdout);
+        let json = text(&ok(&run(d, &["reveal", "cover-copy.png", "--json"])).stdout);
         assert_eq!(field(&json, "compression"), used);
         assert_eq!(
             std::fs::read_to_string(d.join("prose.txt")).unwrap(),
@@ -1242,7 +1257,7 @@ fn the_report_says_what_compression_did() {
         report.contains("after Zstandard (") && report.contains("bytes larger)"),
         "{report}"
     );
-    let out = run(d, &["reveal", "cover.webp"]);
+    let out = run(d, &["reveal", "cover-copy.png"]);
     assert!(
         text(&ok(&out).stderr).contains("compressed with Zstandard"),
         "{}",
@@ -1262,16 +1277,16 @@ fn the_note_type_is_detected_stated_reported_and_used_for_the_file_name() {
 
     // Detected from the text itself.
     assert_eq!(hide(&["-t", r#"{"to":"oak","at":12}"#]), "application/json");
-    let json = text(&ok(&run(d, &["reveal", "cover.webp", "--json"])).stdout);
+    let json = text(&ok(&run(d, &["reveal", "cover-copy.png", "--json"])).stdout);
     assert_eq!(field(&json, "type"), "application/json");
-    let out = run(d, &["reveal", "cover.webp"]);
+    let out = run(d, &["reveal", "cover-copy.png"]);
     assert!(
         text(&ok(&out).stderr).contains("JSON (application/json), stored uncompressed"),
         "{}",
         text(&out.stderr)
     );
     // Saved without a name, a text note takes its type's extension.
-    ok(&run(d, &["reveal", "cover.webp", "-o", "kept.json"]));
+    ok(&run(d, &["reveal", "cover-copy.png", "-o", "kept.json"]));
     assert_eq!(
         std::fs::read_to_string(d.join("kept.json")).unwrap(),
         r#"{"to":"oak","at":12}"#
@@ -1293,7 +1308,7 @@ fn the_note_type_is_detected_stated_reported_and_used_for_the_file_name() {
         hide(&["-t", "x", "--type", "Application/X-Ledger"]),
         "application/x-ledger"
     );
-    let json = text(&ok(&run(d, &["reveal", "cover.webp", "--json"])).stdout);
+    let json = text(&ok(&run(d, &["reveal", "cover-copy.png", "--json"])).stdout);
     assert_eq!(field(&json, "type"), "application/x-ledger");
 
     let out = run(
@@ -1335,32 +1350,32 @@ fn remove_writes_a_clean_copy_by_default_and_leaves_the_original() {
             "light",
         ],
     ));
-    let original = std::fs::read(d.join("cover.webp")).unwrap();
+    let original = std::fs::read(d.join("cover-copy.png")).unwrap();
 
-    let out = run(d, &["remove", "cover.webp", "-p", "pw"]);
+    let out = run(d, &["remove", "cover-copy.png", "-p", "pw"]);
     ok(&out);
     assert!(out.stdout.is_empty());
     assert_eq!(
         text(&out.stderr),
-        "Removed the note; saved a clean copy to cover-clean.webp\n\
+        "Removed the note; saved a clean copy to cover-copy-clean.png\n\
          It was hidden in: Lossless (pixel LSB)\n\
          Only the bits that carried the note were changed.\n"
     );
     // The original still holds its note; the copy is a real WebP of the
     // cover's picture and holds nothing.
-    assert_eq!(std::fs::read(d.join("cover.webp")).unwrap(), original);
+    assert_eq!(std::fs::read(d.join("cover-copy.png")).unwrap(), original);
     assert_eq!(
-        text(&revealed(d, "cover.webp", Some("pw"))),
+        text(&revealed(d, "cover-copy.png", Some("pw"))),
         "to be removed"
     );
     check_image(
         d,
-        "cover-clean.webp",
-        ImageFormat::WebP,
+        "cover-copy-clean.png",
+        ImageFormat::Png,
         Fidelity::Within(1),
     );
     fails(
-        &run(d, &["reveal", "cover-clean.webp", "-p", "pw"]),
+        &run(d, &["reveal", "cover-copy-clean.png", "-p", "pw"]),
         "no hidden note found",
     );
 }
@@ -1498,7 +1513,7 @@ fn remove_refuses_rather_than_guessing() {
         d,
         &["hide", "cover.png", "-t", "x", "-p", "pw", "--kdf", "light"],
     ));
-    let original = std::fs::read(d.join("cover.webp")).unwrap();
+    let original = std::fs::read(d.join("cover-copy.png")).unwrap();
     let listing = || {
         let mut names: Vec<String> = std::fs::read_dir(d)
             .unwrap()
@@ -1511,11 +1526,14 @@ fn remove_refuses_rather_than_guessing() {
 
     // The wrong password, in place: the file must come through untouched.
     fails(
-        &run(d, &["remove", "cover.webp", "--in-place", "-p", "wrong"]),
+        &run(
+            d,
+            &["remove", "cover-copy.png", "--in-place", "-p", "wrong"],
+        ),
         "no hidden note found",
     );
     fails(
-        &run(d, &["remove", "cover.webp", "--in-place"]),
+        &run(d, &["remove", "cover-copy.png", "--in-place"]),
         "no hidden note found",
     );
     // An image with no note; a copy named as another format; the original
@@ -1525,40 +1543,59 @@ fn remove_refuses_rather_than_guessing() {
         "no hidden note found",
     );
     fails(
-        &run(d, &["remove", "cover.webp", "-o", "out.avif", "-p", "pw"]),
-        "must end in .webp, like the image",
+        &run(
+            d,
+            &["remove", "cover-copy.png", "-o", "out.avif", "-p", "pw"],
+        ),
+        "must end in .png, like the image",
     );
     fails(
-        &run(d, &["remove", "cover.webp", "-o", "cover.webp", "-p", "pw"]),
+        &run(
+            d,
+            &[
+                "remove",
+                "cover-copy.png",
+                "-o",
+                "cover-copy.png",
+                "-p",
+                "pw",
+            ],
+        ),
         "overwrite the original",
     );
     fails(&run(d, &["remove", "nope.webp", "-p", "pw"]), "nope.webp");
-    assert_eq!(std::fs::read(d.join("cover.webp")).unwrap(), original);
+    assert_eq!(std::fs::read(d.join("cover-copy.png")).unwrap(), original);
     assert_eq!(listing(), before, "no failure wrote anything");
 
     // A copy does not clobber an existing file without --force.
-    std::fs::write(d.join("taken.webp"), b"precious").unwrap();
+    std::fs::write(d.join("taken.png"), b"precious").unwrap();
     fails(
-        &run(d, &["remove", "cover.webp", "-o", "taken.webp", "-p", "pw"]),
+        &run(
+            d,
+            &["remove", "cover-copy.png", "-o", "taken.png", "-p", "pw"],
+        ),
         "already exists",
     );
-    assert_eq!(std::fs::read(d.join("taken.webp")).unwrap(), b"precious");
+    assert_eq!(std::fs::read(d.join("taken.png")).unwrap(), b"precious");
     ok(&run(
         d,
         &[
             "remove",
-            "cover.webp",
+            "cover-copy.png",
             "-o",
-            "taken.webp",
+            "taken.png",
             "-p",
             "pw",
             "--force",
         ],
     ));
-    check_image(d, "taken.webp", ImageFormat::WebP, Fidelity::Within(1));
+    check_image(d, "taken.png", ImageFormat::Png, Fidelity::Within(1));
 
     // --out and --in-place together is a usage error.
-    let out = run(d, &["remove", "cover.webp", "-o", "x.webp", "--in-place"]);
+    let out = run(
+        d,
+        &["remove", "cover-copy.png", "-o", "x.webp", "--in-place"],
+    );
     assert_eq!(out.status.code(), Some(2));
 }
 
@@ -1619,7 +1656,7 @@ fn without_libjxl_jpeg_xl_is_read_but_not_written_and_everything_else_works() {
         "none",
     ]));
     assert_eq!(
-        text(&ok(&off(&["reveal", "cover.webp"])).stdout),
+        text(&ok(&off(&["reveal", "cover-copy.png"])).stdout),
         "still works"
     );
 
@@ -1837,7 +1874,7 @@ fn reveal_json_carries_the_text_and_escapes_it() {
             "none",
         ],
     ));
-    let out = run(dir.path(), &["reveal", "cover.webp", "--json"]);
+    let out = run(dir.path(), &["reveal", "cover-copy.png", "--json"]);
     assert_eq!(
         text(&ok(&out).stdout).trim_end(),
         r#"{"mode":"lsb","cipher":"none","compression":"none","type":"text/plain","bytes":14,"kind":"text","text":"say \"hi\"\n\ttab\\"}"#

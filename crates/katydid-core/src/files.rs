@@ -310,19 +310,39 @@ pub fn required(value: &str, missing: &str) -> Result<PathBuf> {
     }
 }
 
-/// The output path suggested for a cover: the same name with the format's
-/// extension, or with `-katydid` added when that would be the cover itself.
+/// The output format when the user has not chosen one: the cover's own, as
+/// its name gives it, so a PNG goes in and a PNG comes out. Falls back to
+/// the default format when the cover's name says nothing katydid can write
+/// (no extension, an unknown one, or a format whose encoder is missing).
+pub fn format_for_cover(cover: &Path) -> Format {
+    Format::from_path(cover)
+        .filter(|format| format.codec().missing().is_none())
+        .unwrap_or_default()
+}
+
+/// Where the output goes when the user has not said: beside the cover, under
+/// the cover's name with the output format's extension. When that would be
+/// the cover itself (the usual case, now that the format follows the cover)
+/// the name gets `-copy`: a plain word, because a file name that announced
+/// what made it would undo the point of hiding anything.
 pub fn default_output(cover: &Path, format: Format) -> PathBuf {
     let ext = format.codec().extensions()[0];
     let candidate = cover.with_extension(ext);
-    if candidate != cover {
+    // `.jpeg` and `.jpg` are one format; keep the cover's own spelling.
+    let same_format = Format::from_path(cover) == Some(format);
+    if candidate != cover && !same_format {
         return candidate;
     }
     let stem = cover
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("image");
-    cover.with_file_name(format!("{stem}-katydid.{ext}"))
+    let ext = cover
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|_| same_format)
+        .unwrap_or(ext);
+    cover.with_file_name(format!("{stem}-copy.{ext}"))
 }
 
 /// Save a revealed note and return where it went.

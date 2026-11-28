@@ -34,7 +34,7 @@ for appearance in light dark; do
     KATYDID_SHOT="$shots/hide-$appearance.png" KATYDID_SHOT_APPEARANCE=$appearance \
         KATYDID_SHOT_COVER=Pictures/dusk.png "$gui"
     KATYDID_SHOT="$shots/reveal-$appearance.png" KATYDID_SHOT_APPEARANCE=$appearance \
-        KATYDID_SHOT_TAB=reveal KATYDID_SHOT_IMAGE=Pictures/dusk.webp \
+        KATYDID_SHOT_TAB=reveal KATYDID_SHOT_IMAGE=Pictures/dusk-copy.png \
         KATYDID_SHOT_PASSWORD=$password "$gui"
 done
 

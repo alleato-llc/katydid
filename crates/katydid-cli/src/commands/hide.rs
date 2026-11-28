@@ -66,7 +66,8 @@ pub fn run(args: HideArgs) -> Result<(), String> {
     Ok(())
 }
 
-/// The output format: `--format`, or what `--out`'s extension says, or WebP.
+/// The output format: `--format`, or what `--out`'s extension says, or the
+/// cover's own.
 /// This is the one piece of argument logic that is the command line's own:
 /// a flag and a file name can disagree, where a form has a single control.
 fn format(args: &HideArgs) -> Result<Format, String> {
@@ -89,7 +90,8 @@ fn format(args: &HideArgs) -> Result<Format, String> {
             extension.id()
         )),
         (Some(format), _) | (None, Some(format)) => Ok(format),
-        (None, None) => Ok(Format::default()),
+        // Neither given: what goes in is what comes out.
+        (None, None) => Ok(katydid_core::files::format_for_cover(&args.cover)),
     }
 }
 

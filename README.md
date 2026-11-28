@@ -8,9 +8,9 @@ A katydid is the insect that looks like a leaf.
 ![The Hide screen: a cover image, the note, format, mode and cipher, with a preview and capacity meter](web/public/screenshots/hide-light.png)
 
 ```sh
-katydid hide photo.png -t "meet at noon"     # -> photo.webp (prompts for a password)
-katydid reveal photo.webp                    # prints the note
-katydid remove photo.webp                    # -> photo-clean.webp, with the note gone
+katydid hide photo.png -t "meet at noon"     # -> photo-copy.png (prompts for a password)
+katydid reveal photo-copy.png                # prints the note
+katydid remove photo-copy.png                # -> photo-copy-clean.png, with the note gone
 katydid inspect photo.png                    # how much fits, per mode
 katydid tui                                  # the same, as forms in the terminal
 katydid-gui                                  # the same, in a window with a preview
@@ -19,7 +19,10 @@ katydid-gui                                  # the same, in a window with a prev
 A note is text or a whole file (its name is kept and restored), and it records
 what it holds: JSON, a PNG, a PEM key, plain prose. The cover and the output
 can each be WebP, AVIF, PNG, JPEG or TIFF; the output format comes from `--format`
-or the output's extension, and is WebP unless you say otherwise.
+or the output's extension, and otherwise is the cover's own: a PNG goes in
+and a PNG comes out, beside it, as `photo-copy.png`. (The name is plain on
+purpose; it does not say what made the file.) A cover in a format katydid
+does not write comes out as WebP.
 
 > Steganography hides *that* a note exists from someone looking at the image.
 > It does not replace the encryption underneath, and statistical analysis can
@@ -75,7 +78,7 @@ three modes, lossless and lossy.
 
 `katydid remove` (and the Remove tab in the TUI and GUI) destroys the note
 the password reveals. By default it writes a clean copy beside the image
-(`photo-clean.webp`); `--out` names the copy, and `--in-place` replaces the
+(`photo-clean.png`); `--out` names the copy, and `--in-place` replaces the
 image itself. It needs the same password as `reveal`, because the password is
 what says where the note is.
 
@@ -168,7 +171,7 @@ katydid hide photo.jpg -f plans.pdf -o out.avif     # hide a file, write lossy A
 katydid hide photo.png -m meta -c threefish-512     # container mode, dorado cipher
 echo "from a pipe" | katydid hide photo.png --cipher none
 katydid reveal out.avif                             # a hidden file is saved under its own name
-katydid reveal photo.webp -o note.txt               # or wherever you say ("-" for stdout)
+katydid reveal photo-copy.png -o note.txt               # or wherever you say ("-" for stdout)
 katydid list                                        # formats, modes, ciphers, KDF presets
 ```
 
@@ -201,6 +204,18 @@ switch forms, Esc quits. Only the options the chosen mode uses are shown.
 theme menu also offers every palette `rime` ships; the choice is remembered.
 The preview pane shows the image and, while hiding, how much of its capacity
 the note will use.
+
+Drop an image anywhere on the window and it is loaded on all three tabs at
+once: as the cover to hide in, and as the image to reveal from or remove
+from. "Output format" is the format of the image that gets written. It follows
+the cover until you change it, and it need not be the cover's: a JPEG cover
+can be written as a PNG to use the lossless mode.
+
+The Reveal tab says what an image gives away before any password is typed:
+that it holds a note needing no password, that something is stored in its
+container (which may be a note), or that nothing shows. The last is not
+"nothing is there": a note in the pixels under a password cannot be
+detected without it.
 
 On macOS the window has no separate title bar: the header runs to the top
 edge with the traffic lights over it, and dragging its empty space moves the

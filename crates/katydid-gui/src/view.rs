@@ -5,7 +5,7 @@ use iced::widget::{
     column, container, mouse_area, row, scrollable, text, text_editor, Column, Space,
 };
 use iced::{Alignment, Border, Color, Element, Length};
-use katydid_core::{Cipher, Compression, Format, Mode, NoteKind};
+use katydid_core::{report, Cipher, Compression, Format, Mode, NoteKind, Probe};
 use rime::theme::{self, Palette};
 use rime::widgets::{
     button, card, checkerboard, image_view, labeled, meter, path_field, pill, section,
@@ -69,6 +69,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let translucent = app.translucent();
     let status = match app.working {
+        _ if app.drop_hover => "Drop the image to use it on every tab",
         Some(Tab::Hide) => "Hiding\u{2026}",
         Some(Tab::Reveal) => "Looking for a note\u{2026}",
         Some(Tab::Remove) => "Removing the note\u{2026}",
@@ -237,7 +238,7 @@ fn hide_form(app: &App, p: Palette) -> Column<'_, Message> {
         .spacing(6),
         row![
             labeled(
-                "Format",
+                "Output format",
                 // A popup, not a segmented control: with five or six formats
                 // the segments no longer fit beside the Mode menu.
                 select(Format::writable(), Some(app.format), Message::Format).width(Length::Fill)
@@ -291,7 +292,7 @@ fn hide_side(app: &App, p: Palette) -> Column<'_, Message> {
         section("Cover"),
         preview(
             app.cover_preview.as_ref(),
-            "Choose a cover image to see it here",
+            "Choose a cover image, or drop one on the window",
             p
         )
     ]
@@ -505,7 +506,7 @@ fn remove_side(app: &App, p: Palette) -> Column<'_, Message> {
         section("Image"),
         preview(
             app.remove_preview.as_ref(),
-            "Choose an image to see it here",
+            "Choose an image, or drop one on the window",
             p
         )
     ]
@@ -521,13 +522,33 @@ fn reveal_side(app: &App, p: Palette) -> Column<'_, Message> {
         section("Image"),
         preview(
             app.image_preview.as_ref(),
-            "Choose an image to see it here",
+            "Choose an image, or drop one on the window",
             p
         )
     ]
     .spacing(12);
     if let Some(preview) = &app.image_preview {
         side = side.push(image_stats(preview));
+    }
+    // What the image gives away before any password is typed. Once a note
+    // has been revealed, that says more, so this steps aside.
+    if let (Some(probe), None) = (
+        app.image_preview.as_ref().and_then(|preview| preview.probe),
+        &app.revealed,
+    ) {
+        let (verdict, sentence) = report::probe_lines(probe);
+        let color = match probe {
+            Probe::OpenNote(_) => p.success,
+            Probe::Attached => p.accent,
+            Probe::NoSign => p.muted,
+        };
+        side = side.push(
+            column![
+                row![pill(verdict, color)],
+                text(sentence).size(12).color(p.muted),
+            ]
+            .spacing(6),
+        );
     }
     if let Some(found) = &app.revealed {
         side = side.push(

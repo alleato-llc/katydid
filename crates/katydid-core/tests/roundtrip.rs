@@ -297,3 +297,63 @@ fn jpeg_and_existing_webp_and_avif_work_as_covers() {
         );
     }
 }
+
+// --- what shows without a password --------------------------------------------
+
+#[test]
+fn a_probe_sees_open_notes_and_container_notes_and_nothing_else() {
+    use katydid_core::{probe, report, Probe};
+    let cover = png(320, 240);
+    assert_eq!(probe(&cover).unwrap(), Probe::NoSign, "a clean image");
+
+    for (format, mode) in supported() {
+        let opts = |cipher| HideOptions {
+            format,
+            mode,
+            cipher,
+            ..fast()
+        };
+        // No password at all: found, in the mode it was hidden in.
+        let open = hide(&cover, &Note::text("open"), b"", &opts(Cipher::None))
+            .unwrap()
+            .bytes;
+        assert_eq!(
+            probe(&open).unwrap(),
+            Probe::OpenNote(mode),
+            "{format:?} {mode:?}"
+        );
+
+        // Under a password, encrypted or not: the container mode shows that
+        // something is there, and the pixel modes show nothing at all.
+        let expected = if mode == Mode::Meta {
+            Probe::Attached
+        } else {
+            Probe::NoSign
+        };
+        for cipher in [Cipher::Aes256Gcm, Cipher::None] {
+            let locked = hide(&cover, &Note::text("locked"), PW, &opts(cipher))
+                .unwrap()
+                .bytes;
+            assert_eq!(
+                probe(&locked).unwrap(),
+                expected,
+                "{format:?} {mode:?} {cipher:?}"
+            );
+        }
+    }
+    // Bytes that are not an image are an error, as for reveal.
+    assert!(matches!(probe(b"junk"), Err(Error::Image(_))));
+
+    // The wording never claims more than was seen.
+    let (verdict, sentence) = report::probe_lines(Probe::NoSign);
+    assert_eq!(verdict, "Nothing shows");
+    assert!(sentence.contains("without a password") && sentence.contains("right password"));
+    assert_eq!(report::probe_lines(Probe::Attached).0, "Something is here");
+    assert!(report::probe_lines(Probe::Attached)
+        .1
+        .contains("If it is a note"));
+    assert_eq!(
+        report::probe_lines(Probe::OpenNote(Mode::Lsb)).0,
+        "A note is here"
+    );
+}
