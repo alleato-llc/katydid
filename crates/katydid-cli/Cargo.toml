@@ -1,0 +1,22 @@
+[package]
+name = "katydid-cli"
+description = "The katydid command line: hide and reveal notes in WebP and AVIF images."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "katydid"
+path = "src/main.rs"
+
+[dependencies]
+katydid-core = { workspace = true }
+katydid-tui = { workspace = true }
+clap = { version = "4", features = ["derive", "env"] }
+# Hidden password prompt.
+rpassword = "7"
+zeroize = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png"] }

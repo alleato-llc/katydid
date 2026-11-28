@@ -1,0 +1,37 @@
+[package]
+name = "katydid-gui"
+description = "Graphical frontend for katydid."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "katydid-gui"
+path = "src/main.rs"
+
+[dependencies]
+katydid-core = { workspace = true }
+# The house component kit + theming (sibling repo). iced is re-exported as
+# rime::iced; depending on it directly as well is for the application entry
+# point, and cargo unifies the two to one 0.14.x.
+rime = { path = "../../../rime/rime" }
+iced = { version = "0.14", features = ["canvas", "advanced", "image-without-codecs"] }
+# Native Open/Save dialogs; iced has none.
+rfd = "0.15"
+# Downscaling the preview. Codecs stay in katydid-core.
+image = { version = "0.25", default-features = false }
+zeroize = { workspace = true }
+# PNG writer for the env-gated screenshot harness (src/shot.rs).
+png = "0.17"
+
+# The frosted window background on macOS (an NSVisualEffectView behind the
+# content). iced can make a window transparent but has no API for the
+# material; this is a safe wrapper over the AppKit calls, so the crate keeps
+# `#![forbid(unsafe_code)]`.
+[target.'cfg(target_os = "macos")'.dependencies]
+window-vibrancy = "0.6"
+
+[dev-dependencies]
+tempfile = "3"
+iced_test = "0.14"
+image = { version = "0.25", default-features = false, features = ["png"] }

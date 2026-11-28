@@ -1,0 +1,874 @@
+//! The GUI without a window: whole sessions through [`App::step`] with jobs
+//! run inline and file dialogs answered by a script, plus the real widget
+//! tree exercised through iced's headless simulator.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use iced::widget::text_editor;
+use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+use katydid_core::{Cipher, Format, Mode};
+use katydid_gui::app::{CostChoice, Job, NoteInput, Tone};
+use katydid_gui::{view, App, Dialogs, Effect, Message, Tab};
+
+/// A dialog that was shown: its title and, for Save, the suggested path.
+type Asked = (String, Option<PathBuf>);
+
+/// Answers dialogs from a queue and records what was asked.
+#[derive(Clone, Default)]
+struct Script {
+    answers: Rc<RefCell<VecDeque<Option<PathBuf>>>>,
+    asked: Rc<RefCell<Vec<Asked>>>,
+}
+
+impl Script {
+    fn answer(&self, path: impl Into<PathBuf>) {
+        self.answers.borrow_mut().push_back(Some(path.into()));
+    }
+
+    fn cancel(&self) {
+        self.answers.borrow_mut().push_back(None);
+    }
+}
+
+impl Dialogs for Script {
+    fn open(&self, title: &str) -> Option<PathBuf> {
+        self.asked.borrow_mut().push((title.to_string(), None));
+        self.answers
+            .borrow_mut()
+            .pop_front()
+            .expect("an unexpected Open dialog")
+    }
+
+    fn save(&self, title: &str, suggested: &Path) -> Option<PathBuf> {
+        self.asked
+            .borrow_mut()
+            .push((title.to_string(), Some(suggested.to_path_buf())));
+        self.answers
+            .borrow_mut()
+            .pop_front()
+            .expect("an unexpected Save dialog")
+    }
+}
+
+struct Session {
+    app: App,
+    dialogs: Script,
+    dir: tempfile::TempDir,
+    copied: Vec<String>,
+}
+
+impl Session {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut img = RgbaImage::new(320, 240);
+        let mut s = 7u32;
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            let n = (s >> 28) as u8;
+            *p = Rgba([(x / 2) as u8 + n, (y / 2) as u8 + n, 90 + n, 255]);
+        }
+        let mut bytes = Vec::new();
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png)
+            .unwrap();
+        std::fs::write(dir.path().join("cover.png"), bytes).unwrap();
+        let dialogs = Script::default();
+        let mut app = App::new(Box::new(dialogs.clone()), None);
+        // Keep Argon2 cheap; one test below covers the default.
+        app.step(Message::Cost(CostChoice(0)));
+        Session {
+            app,
+            dialogs,
+            dir,
+            copied: Vec::new(),
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Apply a message and everything it leads to: jobs run inline and their
+    /// results are fed back, as the executor would.
+    fn send(&mut self, message: Message) {
+        let mut queue = VecDeque::from([message]);
+        while let Some(message) = queue.pop_front() {
+            for effect in self.app.step(message) {
+                match effect {
+                    Effect::Job(job) => queue.push_back(job.run()),
+                    Effect::Copy(text) => self.copied.push(text),
+                    Effect::Shot(_) | Effect::ApplyMaterial(_) | Effect::DragWindow(_) => {}
+                }
+            }
+        }
+    }
+
+    fn type_note(&mut self, text: &str) {
+        self.send(Message::NoteEdit(text_editor::Action::Edit(
+            text_editor::Edit::Paste(Arc::new(text.to_string())),
+        )));
+    }
+
+    fn pick_cover(&mut self) {
+        self.dialogs.answer(self.path("cover.png"));
+        self.send(Message::BrowseCover);
+    }
+
+    fn hide_lines(&self) -> (Tone, Vec<String>) {
+        let f = self.app.hide_feedback.as_ref().expect("hide feedback");
+        (f.tone, f.lines.clone())
+    }
+
+    fn reveal_lines(&self) -> (Tone, Vec<String>) {
+        let f = self.app.reveal_feedback.as_ref().expect("reveal feedback");
+        (f.tone, f.lines.clone())
+    }
+
+    /// Hide a text note with the form as it stands, asserting success.
+    fn hide_ok(&mut self) {
+        self.send(Message::Hide);
+        let (tone, lines) = self.hide_lines();
+        assert_eq!(tone, Tone::Good, "{lines:?}");
+    }
+}
+
+#[test]
+fn it_opens_on_hide_with_the_engine_defaults() {
+    let app = App::new(Box::new(Script::default()), None);
+    assert_eq!(app.tab, Tab::Hide);
+    assert_eq!(
+        (app.format, app.mode, app.cipher),
+        (Format::WebP, Mode::Lsb, Cipher::Aes256Gcm)
+    );
+    assert_eq!(app.cost.cost(), katydid_core::KdfCost::STANDARD);
+    assert_eq!(app.options(), katydid_core::HideOptions::default());
+    assert_eq!(app.theme_name, "System", "follows the OS by default");
+    assert!(app.cover_preview.is_none() && app.working.is_none());
+}
+
+#[test]
+fn a_whole_session_hide_then_reveal_then_copy() {
+    let mut s = Session::new();
+    s.pick_cover();
+    let preview = s
+        .app
+        .cover_preview
+        .as_ref()
+        .expect("the cover loads as soon as it is picked");
+    assert_eq!(
+        (
+            preview.info.width,
+            preview.info.height,
+            preview.info.source_format
+        ),
+        (320, 240, "PNG")
+    );
+    assert_eq!(
+        s.app.output,
+        s.path("cover.webp").display().to_string(),
+        "the output is suggested"
+    );
+
+    s.type_note("meet at noon");
+    s.app.hide_password.push_str("hunter2");
+    s.send(Message::PasswordEdited);
+    s.hide_ok();
+    assert!(s.app.working.is_none());
+    let (_, lines) = s.hide_lines();
+    assert!(lines[0].contains("cover.webp"), "{lines:?}");
+    assert_eq!(
+        lines[1],
+        "Used 84 of 28800 bytes (Lossless (pixel LSB), AES-256-GCM (standard))"
+    );
+
+    s.send(Message::Tab(Tab::Reveal));
+    s.dialogs.answer(s.path("cover.webp"));
+    s.send(Message::BrowseImage);
+    assert_eq!(
+        s.app.image_preview.as_ref().unwrap().info.source_format,
+        "WebP"
+    );
+    s.app.reveal_password.push_str("hunter2");
+    s.send(Message::Reveal);
+    let found = s.app.revealed.clone().expect("the note is found");
+    assert_eq!(found.note.as_text(), Some("meet at noon"));
+    assert_eq!(
+        s.reveal_lines(),
+        (
+            Tone::Good,
+            vec![
+                "Found a note: Lossless (pixel LSB), 1 bit(s) per sample, AES-256-GCM (standard)"
+                    .to_string()
+            ]
+        )
+    );
+
+    s.send(Message::CopyNote);
+    assert_eq!(s.copied, vec!["meet at noon"]);
+    let titles: Vec<String> = s
+        .dialogs
+        .asked
+        .borrow()
+        .iter()
+        .map(|(t, _)| t.clone())
+        .collect();
+    assert_eq!(titles, ["Choose a cover image", "Choose an image to read"]);
+}
+
+#[test]
+fn the_default_argon2id_cost_works_end_to_end() {
+    let mut s = Session::new();
+    s.send(Message::Cost(CostChoice(1)));
+    s.pick_cover();
+    s.type_note("standard cost");
+    s.app.hide_password.push_str("pw");
+    s.hide_ok();
+    s.send(Message::Image(s.path("cover.webp").display().to_string()));
+    s.app.reveal_password.push_str("pw");
+    s.send(Message::Reveal);
+    assert_eq!(
+        s.app.revealed.as_ref().unwrap().note.as_text(),
+        Some("standard cost")
+    );
+}
+
+#[test]
+fn every_format_and_mode_the_form_offers_round_trips() {
+    let mut s = Session::new();
+    s.pick_cover();
+    s.type_note("matrix");
+    s.send(Message::Cipher(Cipher::XChaCha20Poly1305));
+    s.app.hide_password.push_str("pw");
+    s.app.reveal_password.push_str("pw");
+    s.send(Message::Replace);
+    let mut seen = 0;
+    for format in Format::ALL {
+        s.send(Message::Format(format));
+        for mode in s.app.modes() {
+            s.send(Message::Mode(mode));
+            s.hide_ok();
+            let out = s.app.output.clone();
+            assert_eq!(Format::from_path(Path::new(&out)), Some(format));
+            s.send(Message::Image(out));
+            s.send(Message::Reveal);
+            let found = s
+                .app
+                .revealed
+                .as_ref()
+                .unwrap_or_else(|| panic!("{format:?} {mode:?}: {:?}", s.app.reveal_feedback));
+            assert_eq!(
+                (found.note.as_text(), found.mode, found.cipher),
+                (Some("matrix"), mode, Cipher::XChaCha20Poly1305)
+            );
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 5);
+}
+
+#[test]
+fn an_incomplete_form_says_what_is_missing() {
+    let mut s = Session::new();
+    let expect = |s: &mut Session, needle: &str| {
+        s.send(Message::Hide);
+        let (tone, lines) = s.hide_lines();
+        assert_eq!(tone, Tone::Bad);
+        assert!(
+            lines[0].contains(needle),
+            "wanted {needle:?}, got {lines:?}"
+        );
+        assert!(s.app.working.is_none());
+    };
+    expect(&mut s, "Choose a cover image.");
+    s.pick_cover();
+    expect(&mut s, "Type a note to hide.");
+    s.send(Message::NoteInput(NoteInput::File));
+    expect(&mut s, "Choose a file to hide.");
+    s.send(Message::NoteInput(NoteInput::Text));
+    s.type_note("x");
+    expect(&mut s, "needs a password");
+    s.app.hide_password.push_str("pw");
+    s.send(Message::Output(s.path("out.png").display().to_string()));
+    expect(&mut s, "must end in .webp");
+    s.send(Message::Output(String::new()));
+    assert_eq!(
+        s.app.output,
+        s.path("cover.webp").display().to_string(),
+        "clearing the output restores the suggestion"
+    );
+    s.send(Message::Cover(s.path("missing.png").display().to_string()));
+    expect(&mut s, "missing.png");
+
+    s.send(Message::Reveal);
+    assert_eq!(
+        s.reveal_lines(),
+        (Tone::Bad, vec!["Choose an image to read.".to_string()])
+    );
+}
+
+#[test]
+fn format_and_mode_stay_a_supported_pair() {
+    let mut s = Session::new();
+    assert_eq!(s.app.modes(), Mode::ALL);
+    s.send(Message::Format(Format::Avif));
+    assert_eq!(s.app.mode, Mode::Robust, "AVIF cannot stay on lossless");
+    assert_eq!(s.app.modes(), [Mode::Robust, Mode::Meta]);
+    s.send(Message::Mode(Mode::Lsb));
+    assert_eq!(
+        s.app.mode,
+        Mode::Robust,
+        "an unsupported mode is not accepted"
+    );
+    assert!(s.app.hide_request().is_err());
+
+    assert!(s.app.uses_quality());
+    s.send(Message::Mode(Mode::Meta));
+    assert!(s.app.uses_quality(), "AVIF container mode encodes lossily");
+    s.send(Message::Format(Format::WebP));
+    assert_eq!(s.app.mode, Mode::Meta);
+    assert!(
+        !s.app.uses_quality(),
+        "WebP container mode converts losslessly"
+    );
+}
+
+#[test]
+fn the_output_follows_the_cover_and_format_until_the_user_takes_over() {
+    let mut s = Session::new();
+    s.pick_cover();
+    s.send(Message::Format(Format::Avif));
+    assert_eq!(s.app.output, s.path("cover.avif").display().to_string());
+
+    s.send(Message::Output(s.path("mine.avif").display().to_string()));
+    s.send(Message::Format(Format::WebP));
+    assert_eq!(
+        s.app.output,
+        s.path("mine.webp").display().to_string(),
+        "name kept, extension corrected"
+    );
+    s.pick_cover();
+    assert_eq!(
+        s.app.output,
+        s.path("mine.webp").display().to_string(),
+        "a new cover does not clobber a chosen output"
+    );
+
+    // A dialog answer without the extension gets it.
+    s.dialogs.answer(s.path("picked"));
+    s.send(Message::BrowseOutput);
+    assert_eq!(s.app.output, s.path("picked.webp").display().to_string());
+    assert_eq!(
+        s.dialogs.asked.borrow().last().unwrap().1,
+        Some(s.path("mine.webp")),
+        "the dialog starts from the current output"
+    );
+    s.dialogs.cancel();
+    s.send(Message::BrowseOutput);
+    assert_eq!(
+        s.app.output,
+        s.path("picked.webp").display().to_string(),
+        "cancel changes nothing"
+    );
+}
+
+#[test]
+fn an_existing_file_is_only_replaced_when_the_user_said_so() {
+    let mut s = Session::new();
+    s.pick_cover();
+    s.type_note("one");
+    s.send(Message::Cipher(Cipher::None));
+    s.hide_ok();
+    s.send(Message::Hide);
+    let (tone, lines) = s.hide_lines();
+    assert_eq!(tone, Tone::Bad);
+    assert!(lines[0].contains("already exists"), "{lines:?}");
+
+    // Confirming the same path in the Save dialog is consent...
+    s.dialogs.answer(s.path("cover.webp"));
+    s.send(Message::BrowseOutput);
+    s.hide_ok();
+    // ...but only for that path: retyping it withdraws the confirmation.
+    s.send(Message::Output(s.path("cover.webp").display().to_string()));
+    s.send(Message::Hide);
+    assert_eq!(s.hide_lines().0, Tone::Bad);
+    // The switch is the standing form of the same consent.
+    s.send(Message::Replace);
+    s.hide_ok();
+
+    // Never the cover itself.
+    std::fs::copy(s.path("cover.webp"), s.path("again.webp")).unwrap();
+    s.send(Message::Cover(s.path("again.webp").display().to_string()));
+    s.send(Message::Output(s.path("again.webp").display().to_string()));
+    s.send(Message::Hide);
+    assert!(s.hide_lines().1[0].contains("overwrite the cover"));
+}
+
+#[test]
+fn the_capacity_estimate_tracks_the_form() {
+    let mut s = Session::new();
+    assert_eq!(s.app.capacity(), None, "no cover, no capacity");
+    s.pick_cover();
+    assert_eq!(s.app.capacity(), Some(28800));
+    let empty = s.app.estimated_bytes();
+    assert_eq!(empty, katydid_core::overhead(Cipher::Aes256Gcm) as u64);
+    s.type_note("twelve chars");
+    assert_eq!(s.app.estimated_bytes(), empty + 12);
+    s.send(Message::Cipher(Cipher::None));
+    assert_eq!(
+        s.app.estimated_bytes(),
+        katydid_core::overhead(Cipher::None) as u64 + 12
+    );
+
+    s.send(Message::Bits(2));
+    assert_eq!(s.app.capacity(), Some(57600));
+    s.send(Message::Bits(9));
+    assert_eq!(s.app.bits, 2, "clamped");
+    s.send(Message::Bits(0));
+    assert_eq!(s.app.bits, 1, "clamped");
+    s.send(Message::Mode(Mode::Robust));
+    let weak = s.app.capacity().unwrap();
+    s.send(Message::Strength(3));
+    assert!(s.app.capacity().unwrap() < weak);
+    s.send(Message::Strength(200));
+    assert_eq!(s.app.strength, 3);
+    s.send(Message::Quality(250.0));
+    assert_eq!(s.app.quality, 100);
+    s.send(Message::Quality(72.4));
+    assert_eq!(s.app.quality, 72);
+    s.send(Message::Mode(Mode::Meta));
+    assert_eq!(s.app.capacity(), None, "container mode has no limit");
+
+    std::fs::write(s.path("blob.bin"), vec![0u8; 5000]).unwrap();
+    s.send(Message::NoteInput(NoteInput::File));
+    s.send(Message::NoteFile(s.path("blob.bin").display().to_string()));
+    assert_eq!(
+        s.app.estimated_bytes(),
+        katydid_core::overhead(Cipher::None) as u64 + 5000
+    );
+    s.send(Message::NoteFile(s.path("nope.bin").display().to_string()));
+    assert_eq!(
+        s.app.estimated_bytes(),
+        katydid_core::overhead(Cipher::None) as u64
+    );
+}
+
+#[test]
+fn a_hidden_file_is_revealed_and_saved_through_the_dialog() {
+    let mut s = Session::new();
+    std::fs::write(s.path("plans.txt"), b"the plans").unwrap();
+    s.pick_cover();
+    s.send(Message::NoteInput(NoteInput::File));
+    s.dialogs.answer(s.path("plans.txt"));
+    s.send(Message::BrowseNoteFile);
+    s.app.hide_password.push_str("pw");
+    s.hide_ok();
+
+    s.send(Message::Image(s.path("cover.webp").display().to_string()));
+    s.app.reveal_password.push_str("pw");
+    s.send(Message::Reveal);
+    let (_, lines) = s.reveal_lines();
+    assert!(
+        lines[1].starts_with("It is a file: plans.txt (9 bytes)"),
+        "{lines:?}"
+    );
+    s.send(Message::CopyNote);
+    assert!(s.copied.is_empty(), "a file note is not text to copy");
+
+    s.dialogs.cancel();
+    s.send(Message::SaveNote);
+    assert!(!s.path("restored.txt").exists());
+    s.dialogs.answer(s.path("restored.txt"));
+    s.send(Message::SaveNote);
+    assert_eq!(std::fs::read(s.path("restored.txt")).unwrap(), b"the plans");
+    assert_eq!(
+        s.dialogs.asked.borrow().last().unwrap().1,
+        Some(s.path("plans.txt")),
+        "the dialog offers the note's own name beside the image"
+    );
+    assert!(s.reveal_lines().1.last().unwrap().contains("restored.txt"));
+}
+
+#[test]
+fn a_wrong_password_finds_nothing_and_results_do_not_outlive_their_image() {
+    let mut s = Session::new();
+    s.pick_cover();
+    s.type_note("x");
+    s.app.hide_password.push_str("right");
+    s.hide_ok();
+
+    s.send(Message::Image(s.path("cover.webp").display().to_string()));
+    s.app.reveal_password.push_str("wrong");
+    s.send(Message::Reveal);
+    assert!(s.app.revealed.is_none());
+    let (tone, lines) = s.reveal_lines();
+    assert_eq!(tone, Tone::Bad);
+    assert!(lines[0].contains("no hidden note found"));
+    s.send(Message::SaveNote); // nothing to save: no dialog, no panic
+
+    s.app.reveal_password.clear();
+    s.app.reveal_password.push_str("right");
+    s.send(Message::Reveal);
+    assert!(s.app.revealed.is_some());
+    s.send(Message::Image(s.path("cover.png").display().to_string()));
+    assert!(
+        s.app.revealed.is_none() && s.app.reveal_feedback.is_none(),
+        "a new image clears the old result"
+    );
+}
+
+#[test]
+fn previews_follow_the_path_field_and_ignore_stale_or_broken_loads() {
+    let mut s = Session::new();
+    // Typing passes through paths that are not files: nothing loads, nothing breaks.
+    s.send(Message::Cover(s.path("cov").display().to_string()));
+    assert!(s.app.cover_preview.is_none() && s.app.hide_feedback.is_none());
+    s.send(Message::Cover(s.path("cover.png").display().to_string()));
+    assert!(s.app.cover_preview.is_some());
+
+    // A load that finishes after the field moved on is dropped.
+    let stale = Job::Load {
+        tab: Tab::Hide,
+        path: s.path("cover.png"),
+    }
+    .run();
+    s.send(Message::Cover(String::new()));
+    s.send(stale);
+    assert!(s.app.cover_preview.is_none());
+
+    std::fs::write(s.path("junk.png"), b"not an image").unwrap();
+    s.send(Message::Cover(s.path("junk.png").display().to_string()));
+    assert!(s.app.cover_preview.is_none());
+    assert_eq!(s.hide_lines().0, Tone::Bad);
+
+    s.dialogs.cancel();
+    s.send(Message::BrowseCover);
+    assert_eq!(
+        s.app.cover,
+        s.path("junk.png").display().to_string(),
+        "cancel changes nothing"
+    );
+}
+
+#[test]
+fn a_large_image_is_previewed_small_but_measured_whole() {
+    let s = Session::new();
+    let big = RgbaImage::from_pixel(3000, 1000, Rgba([9, 9, 9, 255]));
+    let mut bytes = Vec::new();
+    DynamicImage::ImageRgba8(big)
+        .write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png)
+        .unwrap();
+    std::fs::write(s.path("big.png"), bytes).unwrap();
+    let Message::Loaded(_, Ok(loaded)) = (Job::Load {
+        tab: Tab::Hide,
+        path: s.path("big.png"),
+    })
+    .run() else {
+        panic!("load failed")
+    };
+    assert_eq!((loaded.info.width, loaded.info.height), (3000, 1000));
+    assert_eq!(
+        (loaded.width, loaded.height),
+        (1400, 467),
+        "downscaled, aspect kept"
+    );
+    assert_eq!(loaded.rgba.len(), 1400 * 467 * 4);
+}
+
+#[test]
+fn only_one_job_runs_at_a_time() {
+    let mut s = Session::new();
+    s.pick_cover();
+    s.type_note("x");
+    s.send(Message::Cipher(Cipher::None));
+    // Step without running the job, as if the worker were still busy.
+    let effects = s.app.step(Message::Hide);
+    assert_eq!(effects.len(), 1);
+    assert_eq!(s.app.working, Some(Tab::Hide));
+    assert!(
+        s.app.step(Message::Hide).is_empty(),
+        "a second Hide is ignored"
+    );
+    assert!(s.app.step(Message::Reveal).is_empty(), "so is a Reveal");
+    for effect in effects {
+        if let Effect::Job(job) = effect {
+            let done = job.run();
+            s.send(done);
+        }
+    }
+    assert!(s.app.working.is_none());
+    assert_eq!(s.hide_lines().0, Tone::Good);
+}
+
+#[test]
+fn the_system_theme_follows_the_os_appearance() {
+    let mut app = App::new(Box::new(Script::default()), None);
+    assert_eq!(app.palette().bg, rime::theme::MACOS_LIGHT.bg);
+    app.step(Message::SystemAppearance(true));
+    assert_eq!(app.palette().bg, rime::theme::MACOS_DARK.bg);
+    assert_eq!(app.palette().accent, rime::theme::MACOS_DARK.accent);
+    app.step(Message::SystemAppearance(false));
+    assert_eq!(app.palette().bg, rime::theme::MACOS_LIGHT.bg);
+
+    // A theme picked by name is not moved by the OS.
+    app.step(Message::Theme("Nord"));
+    app.step(Message::SystemAppearance(true));
+    assert_eq!(app.palette().bg, rime::theme::NORD.bg);
+
+    // The picker offers System first, then everything rime ships.
+    let names = katydid_gui::app::theme_names();
+    assert_eq!(names[0], "System");
+    assert!(
+        names.contains(&"macOS Light")
+            && names.contains(&"macOS Dark")
+            && names.contains(&"Dracula")
+    );
+    assert_eq!(names.len(), rime::theme::builtin_themes().len() + 1);
+}
+
+#[test]
+fn the_native_material_is_requested_once_the_window_opens_and_used_only_by_the_system_theme() {
+    let mut app = App::new(Box::new(Script::default()), None);
+    assert!(
+        !app.translucent(),
+        "opaque until the platform says the material is in place"
+    );
+
+    let id = iced::window::Id::unique();
+    let effects = app.step(Message::WindowOpened(id));
+    assert!(matches!(effects.as_slice(), [Effect::ApplyMaterial(got)] if *got == id));
+
+    // The platform declined (or this is not macOS): stay opaque.
+    app.step(Message::Material(false));
+    assert!(!app.translucent());
+
+    app.step(Message::Material(true));
+    assert!(app.translucent(), "System theme over the material");
+    // A named theme paints its own background; it must not sit on a pane
+    // whose light or dark tone it does not control.
+    app.step(Message::Theme("Dracula"));
+    assert!(!app.translucent());
+    app.step(Message::Theme("System"));
+    assert!(app.translucent());
+}
+
+#[test]
+fn the_header_drags_the_window_once_there_is_one() {
+    let mut app = App::new(Box::new(Script::default()), None);
+    assert!(
+        app.step(Message::DragWindow).is_empty(),
+        "no window yet, nothing to drag"
+    );
+    let id = iced::window::Id::unique();
+    app.step(Message::WindowOpened(id));
+    let effects = app.step(Message::DragWindow);
+    assert!(matches!(effects.as_slice(), [Effect::DragWindow(got)] if *got == id));
+}
+
+#[test]
+fn the_unified_title_bar_header_still_works_as_a_header() {
+    // With the title bar folded into the header, its controls must keep
+    // taking their own clicks rather than starting a drag.
+    let mut s = Session::new();
+    s.app.unified_title_bar = true;
+    click(&mut s, "Reveal");
+    assert_eq!(s.app.tab, Tab::Reveal);
+    s.app.unified_title_bar = false;
+    click(&mut s, "Hide");
+    assert_eq!(s.app.tab, Tab::Hide);
+    for unified in [true, false] {
+        s.app.unified_title_bar = unified;
+        assert!(
+            shows(&s, "katydid") && shows(&s, "Reveal"),
+            "unified={unified}"
+        );
+    }
+}
+
+#[test]
+fn the_theme_is_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("nested").join("theme");
+    let mut app = App::new(Box::new(Script::default()), Some(file.clone()));
+    assert_eq!(app.theme_name, "System");
+    let before = app.palette().bg;
+    app.step(Message::Theme("Dracula"));
+    assert_ne!(app.palette().bg, before);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Dracula");
+
+    assert_eq!(
+        App::new(Box::new(Script::default()), Some(file.clone())).theme_name,
+        "Dracula"
+    );
+    app.step(Message::Theme("System"));
+    assert_eq!(
+        App::new(Box::new(Script::default()), Some(file.clone())).theme_name,
+        "System",
+        "System is a saved choice too"
+    );
+    std::fs::write(&file, "Hot Dog Stand\n").unwrap();
+    assert_eq!(
+        App::new(Box::new(Script::default()), Some(file)).theme_name,
+        "System",
+        "an unknown name falls back"
+    );
+}
+
+#[test]
+fn numbers_are_grouped() {
+    for (n, s) in [
+        (0, "0"),
+        (999, "999"),
+        (1000, "1,000"),
+        (28800, "28,800"),
+        (1234567, "1,234,567"),
+    ] {
+        assert_eq!(view::grouped(n), s);
+    }
+}
+
+// --- the real widget tree ---------------------------------------------------
+
+/// Click the widget showing `label` and apply whatever it emits.
+fn click(s: &mut Session, label: &str) {
+    let messages: Vec<Message> = {
+        let mut ui = iced_test::simulator(view::view(&s.app));
+        ui.click(label)
+            .unwrap_or_else(|e| panic!("could not click {label:?}: {e:?}"));
+        ui.into_messages().collect()
+    };
+    assert!(!messages.is_empty(), "{label:?} emitted nothing");
+    for message in messages {
+        s.send(message);
+    }
+}
+
+fn shows(s: &Session, label: &str) -> bool {
+    iced_test::simulator(view::view(&s.app)).find(label).is_ok()
+}
+
+#[test]
+fn the_window_shows_the_form_and_its_buttons_work() {
+    let mut s = Session::new();
+    for label in [
+        "katydid",
+        "Cover image",
+        "Note",
+        "Format",
+        "Mode",
+        "Cipher",
+        "Argon2id cost",
+        "Password",
+        "Save as",
+        "Hide note",
+        "Bits per sample",
+        "Ready",
+    ] {
+        assert!(shows(&s, label), "missing {label:?}");
+    }
+    assert!(!shows(&s, "Quality") && !shows(&s, "Strength"));
+
+    // Clicking the real button with an empty form shows the real complaint.
+    click(&mut s, "Hide note");
+    assert!(shows(&s, "Choose a cover image."));
+
+    click(&mut s, "AVIF");
+    assert_eq!((s.app.format, s.app.mode), (Format::Avif, Mode::Robust));
+    assert!(shows(&s, "Quality") && shows(&s, "Strength") && !shows(&s, "Bits per sample"));
+    click(&mut s, "+");
+    assert_eq!(s.app.strength, 2);
+
+    click(&mut s, "File");
+    assert_eq!(s.app.note_input, NoteInput::File);
+
+    click(&mut s, "Reveal");
+    assert_eq!(s.app.tab, Tab::Reveal);
+    for label in [
+        "Image",
+        "Reveal note",
+        "The mode, cipher and Argon2id cost are detected from the image.",
+    ] {
+        assert!(shows(&s, label), "missing {label:?}");
+    }
+    click(&mut s, "Reveal note");
+    assert!(shows(&s, "Choose an image to read."));
+}
+
+#[test]
+fn browse_buttons_open_dialogs_and_a_session_runs_through_real_clicks() {
+    let mut s = Session::new();
+    s.dialogs.answer(s.path("cover.png"));
+    click(&mut s, "Browse\u{2026}");
+    assert!(s.app.cover_preview.is_some());
+    assert!(shows(&s, "320 \u{00d7} 240") && shows(&s, "PNG"));
+    assert!(
+        shows(&s, "about 72 of 28,800 bytes"),
+        "the meter reads the estimate against capacity"
+    );
+
+    s.type_note("clicked into place");
+    s.app.hide_password.push_str("pw");
+    click(&mut s, "Hide note");
+    assert_eq!(s.hide_lines().0, Tone::Good, "{:?}", s.hide_lines());
+    assert!(shows(
+        &s,
+        "Used 90 of 28800 bytes (Lossless (pixel LSB), AES-256-GCM (standard))"
+    ));
+
+    click(&mut s, "Reveal");
+    s.dialogs.answer(s.path("cover.webp"));
+    click(&mut s, "Browse\u{2026}");
+    s.app.reveal_password.push_str("pw");
+    click(&mut s, "Reveal note");
+    assert!(
+        shows(&s, "clicked into place"),
+        "the revealed text is on screen"
+    );
+    click(&mut s, "Copy");
+    assert_eq!(s.copied, ["clicked into place"]);
+}
+
+#[test]
+fn an_overfull_note_turns_the_meter_into_a_warning() {
+    let mut s = Session::new();
+    s.pick_cover();
+    s.type_note(&"x".repeat(30_000));
+    assert!(shows(&s, "about 30,072 of 28,800 bytes (1,272 too many)"));
+    s.send(Message::Mode(Mode::Meta));
+    assert!(shows(
+        &s,
+        "About 30,072 bytes. Container mode has no size limit."
+    ));
+}
+
+#[test]
+fn every_theme_and_state_builds_and_renders() {
+    let mut s = Session::new();
+    s.pick_cover();
+    s.type_note("render me");
+    s.app.hide_password.push_str("pw");
+    s.hide_ok();
+    s.send(Message::Image(s.path("cover.webp").display().to_string()));
+    s.app.reveal_password.push_str("pw");
+    s.send(Message::Reveal);
+    for (name, palette, _) in rime::theme::builtin_themes() {
+        s.send(Message::Theme(name));
+        for tab in [Tab::Hide, Tab::Reveal] {
+            s.send(Message::Tab(tab));
+            let mut ui = iced_test::simulator(view::view(&s.app));
+            let snapshot = ui.snapshot(&palette.iced_theme(*name));
+            assert!(snapshot.is_ok(), "{name} {tab:?} failed to render");
+        }
+    }
+    if let Ok(path) = std::env::var("KATYDID_TEST_SNAPSHOT") {
+        s.send(Message::Tab(Tab::Hide));
+        let mut ui = iced_test::simulator(view::view(&s.app));
+        let _ = ui
+            .snapshot(&s.app.palette().iced_theme(s.app.theme_name))
+            .unwrap()
+            .matches_image(path);
+    }
+}

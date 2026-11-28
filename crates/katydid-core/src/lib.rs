@@ -1,0 +1,430 @@
+//! katydid: hide notes in WebP and AVIF images, and read them back.
+//!
+//! The whole engine is two calls, [`hide`] and [`reveal`], plus [`inspect`]
+//! to see what a cover can hold. A note is text or a file ([`Note`]); it is
+//! optionally encrypted ([`Cipher`], keyed by Argon2id from a password), then
+//! embedded by one of three carriers ([`Mode`]) into one of the output
+//! formats ([`Format`]).
+//!
+//! ```no_run
+//! use katydid_core::{hide, reveal, HideOptions, Note};
+//!
+//! let cover = std::fs::read("photo.png").unwrap();
+//! let hidden = hide(&cover, &Note::text("meet at noon"), b"hunter2", &HideOptions::default()).unwrap();
+//! std::fs::write("photo.webp", &hidden.bytes).unwrap();
+//!
+//! let found = reveal(&hidden.bytes, b"hunter2").unwrap();
+//! assert_eq!(found.note.as_text(), Some("meet at noon"));
+//! ```
+//!
+//! Steganography hides that a message exists; it is not a substitute for the
+//! encryption layered under it, and statistical analysis can detect any of
+//! these carriers. The foxtrot and dorado ciphers are educational and
+//! unaudited.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod carrier;
+pub mod codec;
+pub mod crypto;
+pub mod ecc;
+pub mod error;
+pub mod files;
+pub mod keystream;
+pub mod note;
+
+use image::RgbaImage;
+
+pub use carrier::Mode;
+pub use codec::Format;
+pub use crypto::{Cipher, KdfCost};
+pub use error::{Error, Result};
+pub use note::{Note, NoteKind};
+
+use carrier::{lsb, meta, robust};
+use keystream::StegoKey;
+
+/// Default lossy quality.
+pub const DEFAULT_QUALITY: u8 = 90;
+/// Number of robust strength levels (`1..=STRENGTHS`).
+pub const STRENGTHS: u8 = robust::LEVELS.len() as u8;
+/// Most LSB bits per sample.
+pub const MAX_LSB_BITS: u8 = lsb::MAX_BITS;
+
+/// How to hide a note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HideOptions {
+    /// Output format.
+    pub format: Format,
+    /// Carrier.
+    pub mode: Mode,
+    /// Encryption.
+    pub cipher: Cipher,
+    /// Argon2id cost for the cipher key.
+    pub kdf: KdfCost,
+    /// `lsb`: low bits used per color sample (1 or 2).
+    pub lsb_bits: u8,
+    /// Lossy quality, 1 to 100. `robust` starts here and raises it only if
+    /// the note survives at no strength; `meta` uses it when it has to convert
+    /// a cover to a format with no lossless encoder.
+    pub quality: u8,
+    /// `robust`: strength to start at, 1 (gentlest, most capacity) to
+    /// [`STRENGTHS`]. Raised automatically if the note does not survive.
+    pub strength: u8,
+}
+
+impl Default for HideOptions {
+    fn default() -> Self {
+        HideOptions {
+            format: Format::WebP,
+            mode: Mode::Lsb,
+            cipher: Cipher::Aes256Gcm,
+            kdf: KdfCost::STANDARD,
+            lsb_bits: 1,
+            quality: DEFAULT_QUALITY,
+            strength: 1,
+        }
+    }
+}
+
+/// What [`hide`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HideReport {
+    /// Output format.
+    pub format: Format,
+    /// Carrier used.
+    pub mode: Mode,
+    /// Cipher used.
+    pub cipher: Cipher,
+    /// Image width in pixels.
+    pub width: u32,
+    /// Image height in pixels.
+    pub height: u32,
+    /// Bytes embedded (the note after compression, encryption and framing).
+    pub embedded_bytes: usize,
+    /// Bytes the cover could carry in this mode; `None` for `meta`, which has
+    /// no practical limit.
+    pub capacity_bytes: Option<usize>,
+    /// Lossy quality the output was written at, if it was encoded lossily.
+    pub quality: Option<u8>,
+    /// `robust`: the strength that survived.
+    pub strength: Option<u8>,
+    /// `lsb`: bits per sample.
+    pub lsb_bits: Option<u8>,
+    /// Whether the pixels were re-encoded (`false` only when `meta` attached
+    /// to a cover already in the output format).
+    pub reencoded: bool,
+}
+
+/// The result of [`hide`].
+#[derive(Clone, Debug)]
+pub struct Hidden {
+    /// The stego image, ready to write to disk.
+    pub bytes: Vec<u8>,
+    /// What was done.
+    pub report: HideReport,
+}
+
+/// The result of [`reveal`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Revealed {
+    /// The recovered note.
+    pub note: Note,
+    /// The cipher it was protected with.
+    pub cipher: Cipher,
+    /// The carrier it was found in.
+    pub mode: Mode,
+    /// Carrier detail: LSB bits per sample or robust strength.
+    pub detail: Option<u8>,
+}
+
+/// Hide `note` in `cover`, returning the stego image.
+///
+/// `cover` may be WebP, AVIF, PNG or JPEG; the output is always
+/// `opts.format`. `password` may be empty only with [`Cipher::None`]; when
+/// given, it also keys where the note is placed, so the same password is
+/// needed to find it.
+pub fn hide(cover: &[u8], note: &Note, password: &[u8], opts: &HideOptions) -> Result<Hidden> {
+    validate(opts)?;
+    let codec = opts.format.codec();
+    // Fail on the cheap checks before paying for two Argon2 runs.
+    match opts.mode {
+        Mode::Lsb if !codec.has_lossless() => {
+            return Err(Error::Unsupported(format!(
+                "{} has no lossless encoder here, so pixel-exact LSB embedding is unavailable; use the robust or meta mode",
+                codec.label()
+            )))
+        }
+        Mode::Robust if !codec.has_lossy() => {
+            return Err(Error::Unsupported(format!("{} has no lossy encoder here", codec.label())))
+        }
+        _ => {}
+    }
+    let frame = note::seal_frame(note, opts.cipher, password, opts.kdf)?;
+    let key = StegoKey::derive(password)?;
+
+    let mut report = HideReport {
+        format: opts.format,
+        mode: opts.mode,
+        cipher: opts.cipher,
+        width: 0,
+        height: 0,
+        embedded_bytes: frame.len(),
+        capacity_bytes: None,
+        quality: None,
+        strength: None,
+        lsb_bits: None,
+        reencoded: true,
+    };
+
+    let bytes = match opts.mode {
+        Mode::Meta => {
+            let img = codec::decode(cover)?;
+            (report.width, report.height) = img.dimensions();
+            let base = if Format::sniff(cover) == Some(opts.format) {
+                report.reencoded = false;
+                cover.to_vec()
+            } else if codec.has_lossless() {
+                codec.encode_lossless(&img)?
+            } else {
+                report.quality = Some(opts.quality);
+                codec.encode_lossy(&img, opts.quality)?
+            };
+            meta::embed(codec, &base, &key, &frame)?
+        }
+        Mode::Lsb => {
+            let mut img = codec::decode(cover)?;
+            (report.width, report.height) = img.dimensions();
+            report.capacity_bytes = Some(lsb::capacity_bytes(&img, opts.lsb_bits));
+            report.lsb_bits = Some(opts.lsb_bits);
+            lsb::embed(&mut img, &key, opts.lsb_bits, &frame)?;
+            let bytes = codec.encode_lossless(&img)?;
+            // The whole mode rests on the encoder being exact; prove it for
+            // this file rather than assume it.
+            let back = codec::decode(&bytes)?;
+            if lsb::extract(&back, &key, opts.lsb_bits).as_deref() != Some(&frame[..]) {
+                return Err(Error::Image(
+                    "lossless encoding did not preserve the note".into(),
+                ));
+            }
+            bytes
+        }
+        Mode::Robust => {
+            let img = codec::decode(cover)?;
+            (report.width, report.height) = img.dimensions();
+            hide_robust(codec, &img, &key, &frame, opts, &mut report)?
+        }
+    };
+    Ok(Hidden { bytes, report })
+}
+
+/// Embed, encode, and check the note reads back; escalate strength, then
+/// quality, until it does.
+fn hide_robust(
+    codec: &dyn codec::Codec,
+    img: &RgbaImage,
+    key: &StegoKey,
+    frame: &[u8],
+    opts: &HideOptions,
+    report: &mut HideReport,
+) -> Result<Vec<u8>> {
+    let first = usize::from(opts.strength - 1);
+    let capacity = robust::capacity_bytes(img.width(), img.height(), robust::LEVELS[first]);
+    report.capacity_bytes = Some(capacity);
+    if frame.len() > capacity {
+        return Err(Error::TooLarge {
+            needed: frame.len(),
+            capacity,
+        });
+    }
+    let mut qualities = vec![opts.quality];
+    for q in [95, 100] {
+        if q > opts.quality {
+            qualities.push(q);
+        }
+    }
+    // One marked image per strength, made on first use.
+    let mut marked: Vec<Option<RgbaImage>> = vec![None; robust::LEVELS.len()];
+    // Hold the requested quality as long as any strength survives it: a
+    // stronger embed costs a little visibility, a higher quality costs file
+    // size, and someone who asked for quality 60 asked for a small file.
+    for &quality in &qualities {
+        for (i, &level) in robust::LEVELS.iter().enumerate().skip(first) {
+            let capacity = robust::capacity_bytes(img.width(), img.height(), level);
+            if frame.len() > capacity {
+                break;
+            }
+            if marked[i].is_none() {
+                let mut copy = img.clone();
+                robust::embed(&mut copy, key, level, frame)?;
+                marked[i] = Some(copy);
+            }
+            let bytes = codec.encode_lossy(marked[i].as_ref().expect("just set"), quality)?;
+            let back = codec::decode(&bytes)?;
+            if robust::extract(&back, key, level).as_deref() == Some(frame) {
+                report.capacity_bytes = Some(capacity);
+                report.quality = Some(quality);
+                report.strength = Some(i as u8 + 1);
+                return Ok(bytes);
+            }
+        }
+    }
+    Err(Error::NotRobust(format!(
+        "tried strength {} to {} at quality up to 100; use a larger cover, a shorter note, or the meta mode",
+        opts.strength, STRENGTHS
+    )))
+}
+
+/// Find and decrypt the note hidden in `stego`.
+///
+/// No options are needed: every carrier and setting is tried, and the cipher
+/// and its Argon2id cost are read from the note itself.
+pub fn reveal(stego: &[u8], password: &[u8]) -> Result<Revealed> {
+    let key = StegoKey::derive(password)?;
+    let (frame, mode, detail) = locate(stego, &key)?;
+    let (note, cipher) = note::open_frame(&frame, password)?;
+    Ok(Revealed {
+        note,
+        cipher,
+        mode,
+        detail,
+    })
+}
+
+fn locate(stego: &[u8], key: &StegoKey) -> Result<(Vec<u8>, Mode, Option<u8>)> {
+    if let Some(format) = Format::sniff(stego) {
+        if let Some(frame) = meta::extract(format.codec(), stego, key) {
+            return Ok((frame, Mode::Meta, None));
+        }
+    }
+    let img = codec::decode(stego)?;
+    for bits in 1..=lsb::MAX_BITS {
+        if let Some(frame) = lsb::extract(&img, key, bits) {
+            return Ok((frame, Mode::Lsb, Some(bits)));
+        }
+    }
+    for (i, &level) in robust::LEVELS.iter().enumerate() {
+        if let Some(frame) = robust::extract(&img, key, level) {
+            return Ok((frame, Mode::Robust, Some(i as u8 + 1)));
+        }
+    }
+    Err(Error::NothingFound)
+}
+
+/// What a cover image is and how much it can hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoverInfo {
+    /// The cover's own format, for display (`WebP`, `PNG`, ...).
+    pub source_format: &'static str,
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Whether any pixel is not fully opaque.
+    pub has_alpha: bool,
+    /// `lsb` capacity in bytes at 1, 2, ... bits per sample.
+    pub lsb_bytes: Vec<usize>,
+    /// `robust` capacity in bytes at strength 1, 2, ...
+    pub robust_bytes: Vec<usize>,
+}
+
+impl CoverInfo {
+    /// Bytes available for the embedded frame under `opts`, or `None` when
+    /// the mode has no practical limit (`meta`).
+    pub fn capacity(&self, opts: &HideOptions) -> Option<usize> {
+        match opts.mode {
+            Mode::Lsb => self
+                .lsb_bytes
+                .get(usize::from(opts.lsb_bits).wrapping_sub(1))
+                .copied(),
+            Mode::Robust => self
+                .robust_bytes
+                .get(usize::from(opts.strength).wrapping_sub(1))
+                .copied(),
+            Mode::Meta => None,
+        }
+    }
+}
+
+/// Decode `cover` and report its size and capacities.
+pub fn inspect(cover: &[u8]) -> Result<CoverInfo> {
+    Ok(inspect_pixels(
+        &codec::decode(cover)?,
+        codec::describe(cover),
+    ))
+}
+
+/// [`inspect`] for a caller that has already decoded the image (a GUI that
+/// also wants the pixels for a preview, say) and should not decode it twice.
+pub fn inspect_pixels(img: &RgbaImage, source_format: &'static str) -> CoverInfo {
+    CoverInfo {
+        source_format,
+        width: img.width(),
+        height: img.height(),
+        has_alpha: img.pixels().any(|p| p[3] != 255),
+        lsb_bytes: (1..=lsb::MAX_BITS)
+            .map(|b| lsb::capacity_bytes(img, b))
+            .collect(),
+        robust_bytes: robust::LEVELS
+            .iter()
+            .map(|&l| robust::capacity_bytes(img.width(), img.height(), l))
+            .collect(),
+    }
+}
+
+/// Bytes that framing and `cipher` add on top of a note's own (compressed)
+/// content. Exact for all but the Threefish ciphers, whose container adds a
+/// further 32-byte tag per 64 KiB of note; for those this is the figure for a
+/// note under 64 KiB.
+pub fn overhead(cipher: Cipher) -> usize {
+    // Frame header + CRC, and the note's own flags + name length.
+    let framing = note::HEADER_LEN + note::TRAILER_LEN + 2;
+    framing
+        + match cipher {
+            Cipher::None => 0,
+            // Argon2id cost + salt + nonce + tag.
+            Cipher::Aes256Gcm | Cipher::ChaCha20Poly1305 => 12 + 16 + 12 + 16,
+            Cipher::XChaCha20Poly1305 => 12 + 16 + 24 + 16,
+            Cipher::Threefish256 => DORADO_OVERHEAD,
+            Cipher::Threefish512 => DORADO_OVERHEAD + 32,
+            Cipher::Threefish1024 => DORADO_OVERHEAD + 96,
+        }
+}
+
+/// dorado container bytes around a short note under Threefish-256 (header,
+/// label, salt, IV and one chunk tag). Pinned by a test.
+const DORADO_OVERHEAD: usize = 134;
+
+/// Whether `opts.mode` is available for `opts.format`, and if not, why.
+pub fn check_supported(format: Format, mode: Mode) -> std::result::Result<(), String> {
+    let codec = format.codec();
+    match mode {
+        Mode::Lsb if !codec.has_lossless() => Err(format!(
+            "{} cannot be written losslessly here; use Lossy (robust) or Container",
+            codec.label()
+        )),
+        Mode::Robust if !codec.has_lossy() => {
+            Err(format!("{} cannot be written lossily here", codec.label()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate(opts: &HideOptions) -> Result<()> {
+    if !(1..=lsb::MAX_BITS).contains(&opts.lsb_bits) {
+        return Err(Error::InvalidOption(format!(
+            "LSB bits must be 1 to {}",
+            lsb::MAX_BITS
+        )));
+    }
+    if !(1..=100).contains(&opts.quality) {
+        return Err(Error::InvalidOption("quality must be 1 to 100".into()));
+    }
+    if !(1..=STRENGTHS).contains(&opts.strength) {
+        return Err(Error::InvalidOption(format!(
+            "strength must be 1 to {STRENGTHS}"
+        )));
+    }
+    Ok(())
+}
