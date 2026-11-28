@@ -77,8 +77,9 @@ katydid-gui` (options in `crates/katydid-gui/src/shot.rs`).
 - Comments explain why. No fabricated numbers in docs: capacities in the
   README are measured.
 - Be honest about limits (AVIF has no LSB mode; `robust` survives one encode).
-- The two README screenshots in `docs/screenshots/` are `KATYDID_SHOT`
-  captures of a generated cover image, run from a directory where the paths
-  shown are short and relative. Do not commit captures of third-party images
-  or ones showing a home-directory path. Regenerate them when the window
-  changes.
+- No sample images are committed. `crates/katydid-core/examples/sample_cover.rs`
+  draws one deterministically, and `scripts/screenshots.sh` uses it to rebuild
+  the two README screenshots in `docs/screenshots/` (run it when the window
+  changes). Never commit a capture of a third-party image or one showing a
+  home-directory path; the script captures from `target/sample/` with relative
+  paths for that reason.

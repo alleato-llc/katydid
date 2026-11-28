@@ -113,7 +113,7 @@ katydid builds against three sibling checkouts, side by side with it:
 
 - [`../rime`](https://github.com/alleato-llc/rime), the GUI component kit.
   It needs the macOS themes and native-shaped controls (rime commit
-  `0ed77f4`, branch `native-macos-look`, or later).
+  `0ed77f4` or later).
 - [`../dorado`](https://github.com/alleato-llc/dorado) and
   [`../foxtrot`](https://github.com/alleato-llc/foxtrot), for their ciphers.
 
@@ -124,6 +124,15 @@ It also needs the system `dav1d` library for AVIF decoding
 cargo build --release          # target/release/katydid and katydid-gui
 cargo test --workspace         # engine, CLI, TUI and GUI suites
 ```
+
+No image to hand? This draws one (a generated dusk landscape, the picture in
+the screenshots above):
+
+```sh
+cargo run -p katydid-core --example sample_cover -- target/sample/dusk.png
+```
+
+`scripts/screenshots.sh` rebuilds the README's two screenshots from it.
 
 ## Layout
 
