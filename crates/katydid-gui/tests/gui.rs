@@ -1293,6 +1293,61 @@ fn browse_buttons_open_dialogs_and_a_session_runs_through_real_clicks() {
 }
 
 #[test]
+fn typed_text_is_measured_every_few_keys_and_every_key_near_full() {
+    let mut s = Session::new();
+    s.pick_cover();
+    let prose = "It was the best of times, it was the worst of times. ".repeat(40);
+    s.type_note(&prose);
+    let (_, _, measured) = s.app.packing().expect("a paste is measured at once");
+
+    let key = |s: &mut Session, c: char| {
+        s.send(Message::NoteEdit(text_editor::Action::Edit(
+            text_editor::Edit::Insert(c),
+        )))
+    };
+    // Between measurements what was typed is added to the last measurement.
+    for (n, c) in "abc".chars().enumerate() {
+        key(&mut s, c);
+        let (_, raw, packed) = s.app.packing().unwrap();
+        assert_eq!(raw, prose.len() as u64 + n as u64 + 1);
+        assert_eq!(packed, measured + n as u64 + 1, "carried forward");
+    }
+    // Moving the caret changes nothing and costs nothing.
+    s.send(Message::NoteEdit(text_editor::Action::Move(
+        text_editor::Motion::End,
+    )));
+    assert_eq!(s.app.packing().unwrap().2, measured + 3);
+    // The eighth edit measures again, exactly what hiding would store.
+    for c in "defgh".chars() {
+        key(&mut s, c);
+    }
+    let text = format!("{prose}abcdefgh");
+    let exact = katydid_core::compress::packed_len(text.as_bytes(), Compression::Default).1;
+    let (_, raw, packed) = s.app.packing().unwrap();
+    assert_eq!(raw, text.len() as u64);
+    assert_eq!(packed, exact as u64);
+
+    // Near the capacity every key is measured: hex compresses to about
+    // half, so this lands a little under the cover's 28,800 bytes.
+    let hex: String = katydid_fixtures::noise(28_640)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    s.send(Message::NoteEdit(text_editor::Action::SelectAll));
+    s.type_note(&hex);
+    let capacity = s.app.capacity().unwrap() as u64;
+    let near = s.app.estimated_bytes();
+    assert!(
+        near < capacity && near + 1024 >= capacity,
+        "{near} of {capacity}"
+    );
+    key(&mut s, 'z');
+    let text = format!("{hex}z");
+    let exact = katydid_core::compress::packed_len(text.as_bytes(), Compression::Default).1;
+    assert_eq!(s.app.packing().unwrap().2, exact as u64);
+}
+
+#[test]
 fn an_overfull_note_turns_the_meter_into_a_warning() {
     let mut s = Session::new();
     s.pick_cover();
