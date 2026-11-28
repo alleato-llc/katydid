@@ -35,9 +35,25 @@ pub fn theme_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// Longest note text that is recompressed on every edit to keep the capacity
-/// meter exact. Past this the meter falls back to the uncompressed size.
+/// Longest note text that is compressed in the UI to keep the capacity meter
+/// exact. Past this the meter shows the uncompressed size, which can only
+/// overestimate.
 const MEASURE_INLINE_LIMIT: usize = 256 * 1024;
+
+/// Typed edits between two measurements of the note text. Compressing at the
+/// default's strength costs milliseconds per kilobyte, too much for every
+/// key; in between, the meter adds what was typed since to the last
+/// measurement. That is close but not a bound (a few new characters can grow
+/// Brotli's output by more than their own length), so a paste, and every key
+/// while the note is within `MEASURE_MARGIN` of the capacity, is measured at
+/// once: the meter is exact wherever "fits" and "does not" are close.
+const MEASURE_EVERY: u32 = 8;
+
+/// How near the capacity the estimate must come before every edit is
+/// measured. Generous on purpose: one key can move a measurement by
+/// hundreds of bytes (a letter outside hex's sixteen grows Brotli's output
+/// for a 57 KB hex note by 443). Hiding still checks the real size.
+const MEASURE_MARGIN: u64 = 1024;
 
 /// The two screens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +127,8 @@ pub struct Measure {
     pub compression: Compression,
     /// Its content's size after compression.
     pub packed_bytes: usize,
+    /// Its content's size before, when it was measured.
+    pub raw_bytes: u64,
     /// What it will be recorded as holding.
     pub media_type: MediaType,
 }
@@ -121,6 +139,7 @@ impl Measure {
         Measure {
             compression,
             packed_bytes,
+            raw_bytes: data.len() as u64,
             media_type: MediaType::detect(data, name),
         }
     }
@@ -372,6 +391,8 @@ pub struct App {
     /// detected type), when that has been worked out. `None` falls back to
     /// the uncompressed size.
     packed: Option<Measure>,
+    /// Edits to the note text since it was last measured.
+    edits_unmeasured: u32,
     pub bits: u8,
     pub quality: u8,
     pub strength: u8,
@@ -446,6 +467,7 @@ impl App {
             cost: CostChoice(1),
             compression: defaults.compression,
             packed: None,
+            edits_unmeasured: 0,
             bits: defaults.lsb_bits,
             quality: defaults.quality,
             strength: defaults.strength,
@@ -550,7 +572,7 @@ impl App {
                 (self.note_file_len.unwrap_or(0), name as u64)
             }
         };
-        let content = self.packed.as_ref().map_or(raw, |m| m.packed_bytes as u64);
+        let content = self.packed_estimate(raw).map_or(raw, |(_, packed)| packed);
         content + name + katydid_core::overhead(self.cipher) as u64
     }
 
@@ -561,8 +583,21 @@ impl App {
             NoteInput::Text => self.note_text_trimmed().len() as u64,
             NoteInput::File => self.note_file_len?,
         };
+        let (compression, packed) = self.packed_estimate(raw)?;
+        Some((compression, raw, packed))
+    }
+
+    /// The last measurement, carried forward to a note that is now `raw`
+    /// bytes: whatever was added since is counted as if it did not compress
+    /// (see [`MEASURE_EVERY`] for why that is close, not exact). The default
+    /// never stores more than the raw size, so it is capped there.
+    fn packed_estimate(&self, raw: u64) -> Option<(Compression, u64)> {
         let measure = self.packed.as_ref()?;
-        Some((measure.compression, raw, measure.packed_bytes as u64))
+        let mut packed = measure.packed_bytes as u64 + raw.saturating_sub(measure.raw_bytes);
+        if matches!(self.compression, Compression::Default | Compression::None) {
+            packed = packed.min(raw);
+        }
+        Some((measure.compression, packed))
     }
 
     /// The type the current note will be recorded as, if worked out.
@@ -580,6 +615,7 @@ impl App {
     /// here and now; a file is measured off the UI thread.
     fn remeasure(&mut self) -> Vec<Effect> {
         self.packed = None;
+        self.edits_unmeasured = 0;
         match self.note_input {
             NoteInput::Text => {
                 let text = self.note_text_trimmed();
@@ -661,8 +697,29 @@ impl App {
                 return self.remeasure();
             }
             Message::NoteEdit(action) => {
+                // Caret moves, selections and scrolling leave the text alone.
+                let edit = match &action {
+                    text_editor::Action::Edit(edit) => {
+                        Some(matches!(edit, text_editor::Edit::Paste(_)))
+                    }
+                    _ => None,
+                };
                 self.note_text.perform(action);
-                return self.remeasure();
+                if let Some(paste) = edit {
+                    self.edits_unmeasured += 1;
+                    // Unmeasured is cheap to fix while the note is short,
+                    // and above the limit `remeasure` compresses nothing.
+                    let near_full = self.capacity().is_some_and(|capacity| {
+                        self.estimated_bytes() + MEASURE_MARGIN >= capacity as u64
+                    });
+                    let due = paste
+                        || near_full
+                        || self.packed.is_none()
+                        || self.edits_unmeasured >= MEASURE_EVERY;
+                    if due {
+                        return self.remeasure();
+                    }
+                }
             }
             Message::NoteFile(path) => {
                 self.set_note_file(path);
