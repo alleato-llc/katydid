@@ -995,7 +995,13 @@ impl App {
             cover: self.cover.clone(),
             output: self.output.clone(),
             note,
-            password: Zeroizing::new(self.hide_password.with_bytes(|bytes| bytes.to_vec())),
+            // The field is not shown without a cipher, so what it may still
+            // hold from before is not part of this form.
+            password: Zeroizing::new(if self.cipher.needs_password() {
+                self.hide_password.with_bytes(|bytes| bytes.to_vec())
+            } else {
+                Vec::new()
+            }),
             options: self.options(),
             overwrite: self.replace || confirmed,
         }

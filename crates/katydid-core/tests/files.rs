@@ -275,6 +275,18 @@ fn the_form_is_checked_once_with_one_wording() {
         ..form("c.png", "")
     };
     assert!(open.plan().is_ok());
+    // But no cipher with a password: it would protect nothing.
+    let pretend = HideForm {
+        options: katydid_core::HideOptions {
+            cipher: Cipher::None,
+            ..common::fast()
+        },
+        ..form("c.png", "")
+    };
+    assert_eq!(
+        message(pretend),
+        "With the cipher set to None the note is not encrypted, so it takes no password: clear the password, or choose a cipher."
+    );
 }
 
 #[test]
@@ -339,6 +351,68 @@ fn disk_writes_are_atomic() {
     assert!(Disk.same(&target, &dir.path().join("./out.webp")));
     assert!(!Disk.same(&target, &dir.path().join("other.webp")));
     assert!(Disk.exists(&target) && !Disk.exists(&dir.path().join("other.webp")));
+}
+
+#[test]
+fn a_file_planted_where_the_temporary_goes_never_receives_the_bytes() {
+    // The temporary once had a predictable name, so someone who could write
+    // to the directory could plant a link there in advance and have the
+    // image or note written through it. Plant links at every name the old
+    // scheme would have used for this process: none of them is followed,
+    // and the write still lands.
+    let dir = tempfile::tempdir().unwrap();
+    let victim = dir.path().join("victim");
+    std::fs::write(&victim, b"untouched").unwrap();
+    let pid = std::process::id();
+    #[cfg(unix)]
+    for name in [
+        format!(".out.webp.katydid-{pid}.tmp"),
+        format!(".note.txt.katydid-{pid}.tmp"),
+    ] {
+        std::os::unix::fs::symlink(&victim, dir.path().join(name)).unwrap();
+    }
+    Disk.write(&dir.path().join("out.webp"), b"image").unwrap();
+    Disk.write_private(&dir.path().join("note.txt"), b"secret")
+        .unwrap();
+    assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+    assert_eq!(
+        std::fs::read(dir.path().join("note.txt")).unwrap(),
+        b"secret"
+    );
+    // And the temporary's name never says what made it.
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(
+            !name.contains("katydid") || name.contains(&pid.to_string()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_revealed_note_is_saved_for_its_owner_alone() {
+    // In memory: the service asks for a private write.
+    let store = Memory::new();
+    let found = Revealed {
+        note: Note::text("the secret"),
+        cipher: Cipher::Aes256Gcm,
+        compression: Compression::None,
+        media_type: MediaType::detect(b"the secret", None),
+        mode: Mode::Lsb,
+        detail: None,
+    };
+    let path = files::save_note_with(&store, &found, None, Path::new("out"), false).unwrap();
+    assert!(store.is_private(&path));
+
+    // On disk: readable and writable by the owner, by no one else.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = files::save_note(&found, None, dir.path(), false).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    }
 }
 
 #[test]

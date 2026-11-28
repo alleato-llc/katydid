@@ -11,6 +11,12 @@
 //! place. A crash, a full disk or a kill signal part-way through leaves
 //! either the old file or no file, never a truncated image that looks like a
 //! finished one.
+//!
+//! The temporary is opened as a new file under a random name
+//! (`O_CREAT | O_EXCL`), so a file or symbolic link planted beside the
+//! destination in advance makes the open fail rather than receive the bytes.
+//! A revealed note is written with [`Sink::write_private`], which on Unix
+//! creates it readable by its owner alone: it is the secret, decrypted.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -36,6 +42,9 @@ pub trait Sink {
     /// Put `bytes` at `path`, replacing whatever is there. Either all of the
     /// bytes arrive or the destination is left as it was.
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
+    /// [`Sink::write`] for something only its owner should read, such as a
+    /// revealed note.
+    fn write_private(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
 }
 
 /// The real filesystem.
@@ -64,38 +73,81 @@ impl Sink for Disk {
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let dir = path
-            .parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let name = path.file_name().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the destination has no file name",
-            )
-        })?;
-        // Beside the destination, so the rename stays on one filesystem and
-        // is therefore atomic. Hidden, and named for this process, so two
-        // katydids writing the same file do not share a temporary.
+        write_atomically(path, bytes, false)
+    }
+
+    fn write_private(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        write_atomically(path, bytes, true)
+    }
+}
+
+/// Write through a fresh temporary beside `path`, then rename it into place.
+fn write_atomically(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the destination has no file name",
+        )
+    })?;
+    // Beside the destination, so the rename stays on one filesystem and is
+    // therefore atomic.
+    let (temp, mut file) = create_temporary(dir, name, private)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        // On the device before it takes the destination's name: a rename of
+        // unflushed data can survive a crash as an empty file.
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+/// Create a new, hidden file in `dir` under a random name, failing rather
+/// than opening anything already there (a symbolic link included). A
+/// predictable name is one someone else can plant first; and the name does
+/// not say what made it, for the same reason an output's does not.
+fn create_temporary(
+    dir: &Path,
+    name: &std::ffi::OsStr,
+    private: bool,
+) -> io::Result<(PathBuf, fs::File)> {
+    use rand::RngCore;
+    let mut last = None;
+    // A collision with a random 128-bit name is someone's doing, not chance;
+    // a few tries get past one, and if they do not, the error says why.
+    for _ in 0..4 {
+        let mut nonce = [0u8; 16];
+        rand::rngs::OsRng.fill_bytes(&mut nonce);
         let mut temp_name = std::ffi::OsString::from(".");
         temp_name.push(name);
-        temp_name.push(format!(".katydid-{}.tmp", std::process::id()));
+        temp_name.push(".");
+        temp_name.push(nonce.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        temp_name.push(".tmp");
         let temp = dir.join(temp_name);
-
-        let result = (|| {
-            let mut file = fs::File::create(&temp)?;
-            file.write_all(bytes)?;
-            // On the device before it takes the destination's name: a rename
-            // of unflushed data can survive a crash as an empty file.
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temp, path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temp);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        result
+        #[cfg(not(unix))]
+        let _ = private;
+        match options.open(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
     }
+    Err(last.expect("the loop ran"))
 }
 
 /// An in-memory store: a [`Source`] and [`Sink`] for tests and for callers
@@ -105,6 +157,8 @@ pub struct Memory {
     files: Mutex<BTreeMap<PathBuf, Vec<u8>>>,
     /// Destinations whose writes fail, to exercise error paths.
     failing: Mutex<Vec<PathBuf>>,
+    /// Paths last written with [`Sink::write_private`].
+    private: Mutex<std::collections::BTreeSet<PathBuf>>,
 }
 
 impl Memory {
@@ -140,6 +194,14 @@ impl Memory {
             .collect()
     }
 
+    /// Whether `path` was last written as private.
+    pub fn is_private(&self, path: impl AsRef<Path>) -> bool {
+        self.private
+            .lock()
+            .expect("store lock")
+            .contains(path.as_ref())
+    }
+
     /// Make every later write to `path` fail, as a full disk would.
     pub fn fail_writes_to(&self, path: impl Into<PathBuf>) {
         self.failing.lock().expect("store lock").push(path.into());
@@ -173,6 +235,16 @@ impl Sink for Memory {
             return Err(io::Error::other("the store refused the write"));
         }
         self.insert(path, bytes);
+        self.private.lock().expect("store lock").remove(path);
+        Ok(())
+    }
+
+    fn write_private(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.write(path, bytes)?;
+        self.private
+            .lock()
+            .expect("store lock")
+            .insert(path.to_path_buf());
         Ok(())
     }
 }

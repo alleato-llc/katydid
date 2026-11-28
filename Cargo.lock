@@ -2780,6 +2780,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "argon2",
+ "blake2",
  "brotli",
  "crc32fast",
  "dorado-engine",

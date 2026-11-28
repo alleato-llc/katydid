@@ -7,6 +7,12 @@
 //! multiples of `step` mean 0, the points halfway between mean 1. The reader
 //! measures each block's mean and sees which grid it is nearer.
 //!
+//! Each block's grid is shifted by its own secret offset, drawn from the
+//! stego key in the same order as the blocks. Without it the grid would be
+//! public, and anyone could see marked blocks crowding onto it (a histogram
+//! of 4x4 block means against multiples of 5 does it, with no key). With it,
+//! every block's mean is equally likely to sit anywhere.
+//!
 //! The codec still moves those means a little, so some bits come back wrong.
 //! The frame is Reed-Solomon coded (see `ecc`), and the blocks are visited in
 //! keyed order so the damage spreads evenly across codewords.
@@ -23,7 +29,7 @@ use image::RgbaImage;
 
 use crate::ecc;
 use crate::error::{Error, Result};
-use crate::keystream::{Domain, SlotPicker, StegoKey};
+use crate::keystream::{Domain, Keystream, SlotPicker, StegoKey};
 use crate::note::{Header, HEADER_LEN};
 
 /// One robustness setting.
@@ -88,6 +94,7 @@ pub fn embed(img: &mut RgbaImage, key: &StegoKey, level: Level, frame: &[u8]) ->
         Domain::RobustSlots,
         blocks(img.width(), img.height(), level),
     );
+    let mut dither = Dither::new(key, level);
     for byte in coded {
         for i in (0..8).rev() {
             let slot = picker.next().expect("capacity checked");
@@ -97,6 +104,7 @@ pub fn embed(img: &mut RgbaImage, key: &StegoKey, level: Level, frame: &[u8]) ->
                 bx * level.block,
                 by * level.block,
                 level,
+                dither.next(),
                 (byte >> i) & 1,
             );
         }
@@ -112,7 +120,8 @@ pub fn extract(img: &RgbaImage, key: &StegoKey, level: Level) -> Option<Vec<u8>>
         Domain::RobustSlots,
         blocks(img.width(), img.height(), level),
     );
-    let read = |n: usize, picker: &mut SlotPicker| -> Option<Vec<u8>> {
+    let mut dither = Dither::new(key, level);
+    let mut read = |n: usize, picker: &mut SlotPicker| -> Option<Vec<u8>> {
         if (n as u64).checked_mul(8)? > picker.remaining() {
             return None;
         }
@@ -122,7 +131,14 @@ pub fn extract(img: &RgbaImage, key: &StegoKey, level: Level) -> Option<Vec<u8>>
             for _ in 0..8 {
                 let slot = picker.next()?;
                 let (bx, by) = ((slot % across) as u32, (slot / across) as u32);
-                byte = (byte << 1) | get_bit(img, bx * level.block, by * level.block, level);
+                byte = (byte << 1)
+                    | get_bit(
+                        img,
+                        bx * level.block,
+                        by * level.block,
+                        level,
+                        dither.next(),
+                    );
             }
             out.push(byte);
         }
@@ -164,6 +180,8 @@ pub fn scrub(img: &mut RgbaImage, key: &StegoKey, level: Level) -> bool {
     );
     let mut noise = vec![0u8; coded];
     rand::rngs::OsRng.fill_bytes(&mut noise);
+    // On the frame's own grid, so the scrubbed blocks look like the rest.
+    let mut dither = Dither::new(key, level);
     for byte in noise {
         for i in 0..8 {
             let Some(slot) = picker.next() else {
@@ -175,6 +193,7 @@ pub fn scrub(img: &mut RgbaImage, key: &StegoKey, level: Level) -> bool {
                 bx * level.block,
                 by * level.block,
                 level,
+                dither.next(),
                 (byte >> i) & 1,
             );
         }
@@ -194,29 +213,55 @@ fn mean_luma(img: &RgbaImage, x0: u32, y0: u32, block: u32) -> f64 {
     sum / f64::from(block * block)
 }
 
-fn get_bit(img: &RgbaImage, x0: u32, y0: u32, level: Level) -> u8 {
-    let index = (mean_luma(img, x0, y0, level.block) / (level.step / 2.0)).round() as i64;
+/// The grid offset of each block in turn, drawn from the key. The reader
+/// draws them in the order the writer did, one per block visited.
+struct Dither {
+    stream: Keystream,
+    step: f64,
+}
+
+impl Dither {
+    fn new(key: &StegoKey, level: Level) -> Self {
+        Dither {
+            stream: key.stream(Domain::RobustDither),
+            step: level.step,
+        }
+    }
+
+    /// The next block's offset, in `[0, step)`: a whole period of the grid,
+    /// so every position modulo the grid is equally likely.
+    fn next(&mut self) -> f64 {
+        self.stream.unit() * self.step
+    }
+}
+
+fn get_bit(img: &RgbaImage, x0: u32, y0: u32, level: Level, offset: f64) -> u8 {
+    let mean = mean_luma(img, x0, y0, level.block) - offset;
+    let index = (mean / (level.step / 2.0)).round() as i64;
     (index & 1) as u8
 }
 
-/// Move the block's mean luma to the nearest grid point that encodes `bit`.
-fn set_bit(img: &mut RgbaImage, x0: u32, y0: u32, level: Level, bit: u8) {
+/// Move the block's mean luma to the nearest point of its grid (shifted by
+/// `offset`) that encodes `bit`.
+fn set_bit(img: &mut RgbaImage, x0: u32, y0: u32, level: Level, offset: f64, bit: u8) {
     let half = level.step / 2.0;
-    let mean = mean_luma(img, x0, y0, level.block);
+    let mean = mean_luma(img, x0, y0, level.block) - offset;
     let mut index = (mean / half).round() as i64;
     if (index & 1) as u8 != bit {
         // Step to whichever neighbouring grid point is closer.
         index += if mean / half >= index as f64 { 1 } else { -1 };
     }
     // Keep the target inside the representable range, with a little headroom
-    // so the codec's own error does not push it out again.
-    let top = ((255.0 - half / 2.0) / half).floor() as i64;
-    if index < 0 {
+    // at the top so the codec's own error does not push it out again. Moving
+    // by two keeps the bit; the range spans far more than two grid points.
+    let bottom = (-offset / half).ceil() as i64;
+    let top = ((255.0 - half / 2.0 - offset) / half).floor() as i64;
+    if index < bottom {
         index += 2;
     } else if index > top {
         index -= 2;
     }
-    let target = index as f64 * half;
+    let target = index as f64 * half + offset;
 
     // Shifting R, G and B by the same amount shifts luma by that amount. The
     // shift is rarely a whole number, so the fractional part is realised by

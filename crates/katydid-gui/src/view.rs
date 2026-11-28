@@ -202,12 +202,6 @@ fn hide_form(app: &App, p: Palette) -> Column<'_, Message> {
     .spacing(12)
     .align_y(Alignment::Center);
 
-    let password_label = if app.cipher.needs_password() {
-        "Password"
-    } else {
-        "Password (optional: keys where the note is placed)"
-    };
-
     let busy = app.working.is_some();
     let action = button::primary(
         if app.working == Some(Tab::Hide) {
@@ -261,15 +255,21 @@ fn hide_form(app: &App, p: Palette) -> Column<'_, Message> {
         options,
         crypto,
         compression,
-        labeled(
-            password_label,
+    ]
+    .spacing(14);
+    // No cipher, no password: one would protect nothing (see `files`).
+    if app.cipher.needs_password() {
+        form = form.push(labeled(
+            "Password",
             secure_input(
                 "password",
                 &app.hide_password,
                 Message::PasswordEdited,
-                Message::Hide
-            )
-        ),
+                Message::Hide,
+            ),
+        ));
+    }
+    form = form.extend([
         labeled(
             "Save as",
             path_field(
@@ -277,7 +277,7 @@ fn hide_form(app: &App, p: Palette) -> Column<'_, Message> {
                 &app.output,
                 Message::Output,
                 "Save as\u{2026}",
-                Message::BrowseOutput
+                Message::BrowseOutput,
             ),
         ),
         row![
@@ -286,9 +286,9 @@ fn hide_form(app: &App, p: Palette) -> Column<'_, Message> {
             toggle("Replace existing file", app.replace, Message::Replace)
         ]
         .spacing(12)
-        .align_y(Alignment::Center),
-    ]
-    .spacing(14);
+        .align_y(Alignment::Center)
+        .into(),
+    ]);
     if let Some(feedback) = &app.hide_feedback {
         form = form.push(feedback_block(feedback, p));
     }

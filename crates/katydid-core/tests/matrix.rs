@@ -3,7 +3,10 @@
 //! For each format and each mode it supports: every cipher, every
 //! compression choice, every setting of the mode's own control, and both
 //! kinds of note. Each case hides, checks the output is an image of that
-//! format, and reveals with the right password and not with a wrong one.
+//! format, and reveals with the right password. A wrong one is tried once
+//! per format and mode: whether it finds anything depends on the password
+//! and the carrier, not on the cipher or compression inside the frame, and
+//! each try walks every Argon2id preset for every salt, about a second.
 //! Run with `--nocapture` for the table.
 
 mod common;
@@ -17,7 +20,7 @@ use katydid_core::{
 const PW: &[u8] = b"correct horse";
 
 /// Hide and reveal once; panic with the case's name if anything is off.
-fn round_trip(what: &str, cover: &[u8], note: &Note, opts: &HideOptions) {
+fn round_trip(what: &str, cover: &[u8], note: &Note, opts: &HideOptions, wrong_too: bool) {
     let password: &[u8] = if opts.cipher == Cipher::None { b"" } else { PW };
     let hidden = hide(cover, note, password, opts).unwrap_or_else(|e| panic!("{what}: hide: {e}"));
     assert_eq!(Format::sniff(&hidden.bytes), Some(opts.format), "{what}");
@@ -32,6 +35,9 @@ fn round_trip(what: &str, cover: &[u8], note: &Note, opts: &HideOptions) {
         "{what}"
     );
     assert_eq!(found.compression, hidden.report.compression, "{what}");
+    if !wrong_too {
+        return;
+    }
     assert!(
         matches!(
             reveal(&hidden.bytes, b"not the password"),
@@ -78,6 +84,7 @@ fn every_option_each_format_offers_hides_and_reveals() {
                     &cover,
                     &text,
                     &opts,
+                    cipher == Cipher::default(),
                 );
                 cases += 1;
             }
@@ -91,6 +98,7 @@ fn every_option_each_format_offers_hides_and_reveals() {
                     &cover,
                     &file,
                     &opts,
+                    false,
                 );
                 cases += 1;
             }
@@ -101,7 +109,13 @@ fn every_option_each_format_offers_hides_and_reveals() {
                             lsb_bits,
                             ..base.clone()
                         };
-                        round_trip(&name(format!("bits {lsb_bits}")), &cover, &file, &opts);
+                        round_trip(
+                            &name(format!("bits {lsb_bits}")),
+                            &cover,
+                            &file,
+                            &opts,
+                            false,
+                        );
                         cases += 1;
                     }
                     "bits 1-2"
@@ -124,6 +138,7 @@ fn every_option_each_format_offers_hides_and_reveals() {
                                 &cover,
                                 &Note::text("noon, the old oak"),
                                 &opts,
+                                false,
                             );
                             cases += 1;
                         }

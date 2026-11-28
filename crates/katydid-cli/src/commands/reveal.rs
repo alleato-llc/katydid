@@ -3,8 +3,8 @@
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 
-use katydid_core::files;
 use katydid_core::NoteKind;
+use katydid_core::{files, report};
 
 use crate::args::RevealArgs;
 use crate::output;
@@ -36,13 +36,19 @@ pub fn run(args: RevealArgs) -> Result<(), String> {
 
     if to_stdout {
         let mut stdout = std::io::stdout().lock();
-        stdout
-            .write_all(&found.note.data)
-            .map_err(|e| e.to_string())?;
-        // Finish the line for a person; leave bytes exact for a pipe.
-        if stdout.is_terminal() && !found.note.data.ends_with(b"\n") {
-            let _ = stdout.write_all(b"\n");
+        // A pipe gets the bytes exactly. A terminal would obey any escape
+        // sequence in them, and the note may come from someone else's image,
+        // so a person gets them shown, not run; and the line finished.
+        if stdout.is_terminal() {
+            let mut shown = report::for_terminal(&found.note.data);
+            if !shown.ends_with('\n') {
+                shown.push('\n');
+            }
+            stdout.write_all(shown.as_bytes())
+        } else {
+            stdout.write_all(&found.note.data)
         }
+        .map_err(|e| e.to_string())?;
     }
     output::revealed(&found, saved.as_deref(), args.json);
     Ok(())

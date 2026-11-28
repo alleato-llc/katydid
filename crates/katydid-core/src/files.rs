@@ -13,7 +13,7 @@
 //! ```
 //!
 //! The rules that live here, once: a cover is required, a cipher needs a
-//! password, the output name must match the format, nothing is overwritten
+//! password and no cipher takes none, the output name must match the format, nothing is overwritten
 //! without being asked, the cover is never overwritten at all, and a revealed
 //! note never picks its own directory.
 
@@ -77,6 +77,14 @@ impl HideForm {
                 "{} needs a password (or set the cipher to None).",
                 cipher.label()
             )));
+        }
+        // Without a cipher a password would only scatter the note, under a
+        // stream that repeats for every note it hides: it would look like
+        // protection and be none.
+        if !cipher.needs_password() && !self.password.is_empty() {
+            return Err(Error::Incomplete(
+                "With the cipher set to None the note is not encrypted, so it takes no password: clear the password, or choose a cipher.".into(),
+            ));
         }
         let format = self.options.format;
         let output = match self.output.trim() {
@@ -381,7 +389,9 @@ pub fn save_note_with(
     if sink.exists(&path) && !overwrite {
         return Err(Error::Exists(path));
     }
-    write(sink, &path, &note.data)?;
+    // The note is the secret, decrypted: readable by its owner alone.
+    sink.write_private(&path, &note.data)
+        .map_err(|e| with_path(e, &path))?;
     Ok(path)
 }
 

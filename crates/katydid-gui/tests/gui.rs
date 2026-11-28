@@ -703,6 +703,22 @@ fn a_large_image_is_previewed_small_but_measured_whole() {
 }
 
 #[test]
+fn without_a_cipher_there_is_no_password_to_give() {
+    // A password with no cipher would only scatter an unencrypted note, so
+    // the field goes away with the cipher; one typed before is not used.
+    let mut s = Session::new();
+    s.pick_cover();
+    s.type_note("in the open");
+    s.app.hide_password.push_str("typed before");
+    s.send(Message::PasswordEdited);
+    s.send(Message::Cipher(Cipher::None));
+    s.hide_ok();
+    assert_eq!(s.hide_lines().0, Tone::Good);
+    let found = katydid_core::files::reveal_file(&s.path("cover-copy.png"), b"").unwrap();
+    assert_eq!(found.note.as_text(), Some("in the open"));
+}
+
+#[test]
 fn only_one_job_runs_at_a_time() {
     let mut s = Session::new();
     s.pick_cover();

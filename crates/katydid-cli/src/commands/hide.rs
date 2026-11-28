@@ -18,14 +18,6 @@ pub fn run(args: HideArgs) -> Result<(), String> {
         Mode::Robust
     });
 
-    let mut kdf = args.kdf;
-    if let Some(mib) = args.kdf_memory {
-        kdf.memory_kib = mib.checked_mul(1024).ok_or("--kdf-memory is too large")?;
-    }
-    if let Some(time) = args.kdf_time {
-        kdf.time = time;
-    }
-
     let form = HideForm {
         cover: args.cover.to_string_lossy().into_owned(),
         output: args
@@ -34,9 +26,8 @@ pub fn run(args: HideArgs) -> Result<(), String> {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
         note: note(&args)?,
-        // Ask only when the cipher needs one; without a cipher a password is
-        // optional (it still decides where the note is placed), so take one
-        // if it was supplied but never prompt.
+        // Ask only when the cipher needs one. Without a cipher none is
+        // wanted; one supplied anyway is refused by the form, not dropped.
         password: password::resolve(
             &args.password,
             if args.cipher.needs_password() {
@@ -49,7 +40,7 @@ pub fn run(args: HideArgs) -> Result<(), String> {
             format,
             mode,
             cipher: args.cipher,
-            kdf,
+            kdf: args.kdf,
             compression: args.compress,
             media_type: args.media_type,
             lsb_bits: args.bits,

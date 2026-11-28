@@ -342,6 +342,8 @@ fn every_format_and_mode_produces_a_real_image_carrying_the_note() {
     ];
     for (out_name, mode, cipher, extra, format, fidelity) in cases {
         let note = format!("note for {out_name}");
+        // A password always means a cipher; with none, there is none.
+        let password = (cipher != "none").then_some("pw");
         let mut args = vec![
             "hide",
             "cover.png",
@@ -353,16 +355,18 @@ fn every_format_and_mode_produces_a_real_image_carrying_the_note() {
             cipher,
             "-t",
             &note,
-            "-p",
-            "pw",
             "--kdf",
             "light",
         ];
+        match password {
+            Some(pw) => args.extend(["-p", pw]),
+            None => args.push("--no-password"),
+        }
         args.extend_from_slice(extra);
         ok(&run(d, &args));
         check_image(d, out_name, format, fidelity);
         assert_eq!(
-            text(&revealed(d, out_name, Some("pw"))),
+            text(&revealed(d, out_name, password)),
             note,
             "{out_name} {mode} {cipher}"
         );
@@ -431,41 +435,6 @@ fn the_output_is_a_function_of_the_input_unless_a_cipher_randomizes_it() {
     assert_ne!(
         std::fs::read(d.join("x.webp")).unwrap(),
         std::fs::read(d.join("y.webp")).unwrap()
-    );
-    // A different password places the same note differently.
-    ok(&run(
-        d,
-        &[
-            "hide",
-            "cover.png",
-            "-o",
-            "p1.webp",
-            "-c",
-            "none",
-            "-t",
-            "same",
-            "-p",
-            "one",
-        ],
-    ));
-    ok(&run(
-        d,
-        &[
-            "hide",
-            "cover.png",
-            "-o",
-            "p2.webp",
-            "-c",
-            "none",
-            "-t",
-            "same",
-            "-p",
-            "two",
-        ],
-    ));
-    assert_ne!(
-        std::fs::read(d.join("p1.webp")).unwrap(),
-        std::fs::read(d.join("p2.webp")).unwrap()
     );
 }
 
@@ -954,37 +923,23 @@ fn bad_combinations_are_explained() {
         ),
         "strength",
     );
+    // A password without a cipher would protect nothing, so it is refused
+    // rather than quietly used to scatter an unencrypted note.
     fails(
         &run(
             d,
-            &[
-                "hide",
-                "cover.png",
-                "-t",
-                "x",
-                "-p",
-                "pw",
-                "--kdf-memory",
-                "2000",
-            ],
+            &["hide", "cover.png", "-t", "x", "-c", "none", "-p", "pw"],
         ),
-        "argon2id cost out of range",
+        "takes no password",
     );
     fails(
-        &run(
+        &run_with(
             d,
-            &[
-                "hide",
-                "cover.png",
-                "-t",
-                "x",
-                "-p",
-                "pw",
-                "--kdf-memory",
-                "9999999",
-            ],
+            &["hide", "cover.png", "-t", "x", "-c", "none"],
+            None,
+            &[("KATYDID_PASSWORD", "pw")],
         ),
-        "too large",
+        "takes no password",
     );
     fails(&run(d, &["inspect", "nope.png"]), "nope.png");
     std::fs::write(d.join("junk.webp"), b"not an image").unwrap();
@@ -1057,7 +1012,9 @@ fn a_note_too_big_for_the_cover_reports_both_sizes() {
 // --- options ------------------------------------------------------------------
 
 #[test]
-fn custom_argon2id_cost_needs_no_flag_to_read_back() {
+fn the_argon2id_cost_needs_no_flag_to_read_back() {
+    // Revealing tries every preset, cheapest first, so the strongest is
+    // found with nothing said about it.
     let dir = workdir();
     for cipher in ["aes", "foxtrot", "dorado"] {
         ok(&run(
@@ -1071,10 +1028,8 @@ fn custom_argon2id_cost_needs_no_flag_to_read_back() {
                 "pw",
                 "-c",
                 cipher,
-                "--kdf-memory",
-                "12",
-                "--kdf-time",
-                "1",
+                "--kdf",
+                "strong",
                 "--force",
             ],
         ));
