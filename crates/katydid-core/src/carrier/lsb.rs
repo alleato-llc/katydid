@@ -128,6 +128,36 @@ pub fn extract(img: &RgbaImage, key: &StegoKey, bits: u8) -> Option<Vec<u8>> {
     Some(frame)
 }
 
+/// Destroy the frame in `img`, if there is one under this key. Returns
+/// whether there was.
+///
+/// The original low bits are gone for good, so "removing" means overwriting:
+/// every slot the frame occupied gets a fresh random bit. Random, not zero,
+/// because the low bits of a real image look like noise and a run of zeros
+/// scattered through them would itself be a mark. Samples the frame never
+/// touched are not touched now.
+pub fn scrub(img: &mut RgbaImage, key: &StegoKey, bits: u8) -> bool {
+    use rand::RngCore;
+    let Some(frame) = extract(img, key, bits) else {
+        return false;
+    };
+    let layout = Layout::of(img);
+    let mut picker = SlotPicker::new(key, Domain::LsbSlots, layout.slots(bits));
+    let mut noise = vec![0u8; frame.len()];
+    rand::rngs::OsRng.fill_bytes(&mut noise);
+    let raw: &mut [u8] = img;
+    for byte in noise {
+        for i in 0..8 {
+            let Some(slot) = picker.next() else {
+                return true;
+            };
+            let (offset, plane) = layout.locate(slot, bits);
+            raw[offset] = (raw[offset] & !(1 << plane)) | (((byte >> i) & 1) << plane);
+        }
+    }
+    true
+}
+
 fn check_bits(bits: u8) -> Result<()> {
     if (1..=MAX_BITS).contains(&bits) {
         Ok(())

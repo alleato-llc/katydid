@@ -1,4 +1,4 @@
-//! katydid: hide notes in WebP and AVIF images, and read them back.
+//! katydid: hide notes in WebP, AVIF, PNG, JPEG and TIFF images, and read them back.
 //!
 //! The whole engine is two calls, [`hide`] and [`reveal`], plus [`inspect`]
 //! to see what a cover can hold. A note is text or a file ([`Note`]); it is
@@ -33,7 +33,10 @@ pub mod ecc;
 pub mod error;
 pub mod files;
 pub mod keystream;
+pub mod media;
 pub mod note;
+pub mod report;
+pub mod storage;
 
 use image::RgbaImage;
 
@@ -42,6 +45,7 @@ pub use codec::Format;
 pub use compress::Compression;
 pub use crypto::{Cipher, KdfCost};
 pub use error::{Error, Result};
+pub use media::MediaType;
 pub use note::{Note, NoteKind};
 
 use carrier::{lsb, meta, robust};
@@ -67,6 +71,9 @@ pub struct HideOptions {
     pub kdf: KdfCost,
     /// How the note's content is compressed before it is encrypted.
     pub compression: Compression,
+    /// What the note holds, as a media type. `None` detects it from the
+    /// content and the file name, which is nearly always right.
+    pub media_type: Option<MediaType>,
     /// `lsb`: low bits used per color sample (1 or 2).
     pub lsb_bits: u8,
     /// Lossy quality, 1 to 100. `robust` starts here and raises it only if
@@ -85,7 +92,8 @@ impl Default for HideOptions {
             mode: Mode::Lsb,
             cipher: Cipher::Aes256Gcm,
             kdf: KdfCost::STANDARD,
-            compression: Compression::Auto,
+            compression: Compression::Default,
+            media_type: None,
             lsb_bits: 1,
             quality: DEFAULT_QUALITY,
             strength: 1,
@@ -106,7 +114,10 @@ pub struct HideReport {
     pub width: u32,
     /// Image height in pixels.
     pub height: u32,
-    /// The compression the note is stored in (never `Auto`: the one chosen).
+    /// What the note holds, as stated in the options or detected.
+    pub media_type: MediaType,
+    /// The compression the note is stored in: the algorithm actually used,
+    /// or `None`. Never `Default`, which is a way of choosing.
     pub compression: Compression,
     /// Size of the note's content as given.
     pub note_bytes: usize,
@@ -171,6 +182,9 @@ pub struct Revealed {
     pub cipher: Cipher,
     /// The compression it was stored in.
     pub compression: Compression,
+    /// What it holds, as recorded when it was hidden. A label, not a
+    /// guarantee: nothing should be opened or run on its say-so.
+    pub media_type: MediaType,
     /// The carrier it was found in.
     pub mode: Mode,
     /// Carrier detail: LSB bits per sample or robust strength.
@@ -187,6 +201,9 @@ pub fn hide(cover: &[u8], note: &Note, password: &[u8], opts: &HideOptions) -> R
     validate(opts)?;
     let codec = opts.format.codec();
     // Fail on the cheap checks before paying for two Argon2 runs.
+    if let (Some(why), true) = (codec.missing(), opts.mode != Mode::Meta) {
+        return Err(Error::Unsupported(why));
+    }
     match opts.mode {
         Mode::Lsb if !codec.has_lossless() => {
             return Err(Error::Unsupported(format!(
@@ -199,14 +216,21 @@ pub fn hide(cover: &[u8], note: &Note, password: &[u8], opts: &HideOptions) -> R
         }
         _ => {}
     }
-    let (frame, packing) =
-        note::seal_frame(note, opts.cipher, password, opts.kdf, opts.compression)?;
+    let (frame, packing) = note::seal_frame(
+        note,
+        opts.cipher,
+        password,
+        opts.kdf,
+        opts.compression,
+        opts.media_type.as_ref(),
+    )?;
     let key = StegoKey::derive(password)?;
 
     let mut report = HideReport {
         format: opts.format,
         mode: opts.mode,
         cipher: opts.cipher,
+        media_type: packing.media_type,
         compression: packing.compression,
         note_bytes: packing.original_bytes,
         packed_bytes: packing.packed_bytes,
@@ -325,13 +349,132 @@ fn hide_robust(
 pub fn reveal(stego: &[u8], password: &[u8]) -> Result<Revealed> {
     let key = StegoKey::derive(password)?;
     let (frame, mode, detail) = locate(stego, &key)?;
-    let (note, cipher, compression) = note::open_frame(&frame, password)?;
+    let opened = note::open_frame(&frame, password)?;
     Ok(Revealed {
-        note,
-        cipher,
-        compression,
+        note: opened.note,
+        cipher: opened.cipher,
+        compression: opened.compression,
+        media_type: opened.media_type,
         mode,
         detail,
+    })
+}
+
+/// What [`remove`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoveReport {
+    /// The image's format, which is kept.
+    pub format: Format,
+    /// Where notes were found and removed. Usually one entry; an image that
+    /// was used more than once can hold several.
+    pub removed: Vec<Mode>,
+    /// Image width in pixels.
+    pub width: u32,
+    /// Image height in pixels.
+    pub height: u32,
+    /// The quality the image was re-encoded at, if removing a note from a
+    /// lossy image forced that. `None` means no lossy re-encode happened.
+    pub quality: Option<u8>,
+}
+
+/// The result of [`remove`].
+#[derive(Clone, Debug)]
+pub struct Removed {
+    /// The image with the note gone, in the format it came in.
+    pub bytes: Vec<u8>,
+    /// What was done.
+    pub report: RemoveReport,
+}
+
+/// The most notes one call removes. An image holds one per mode and setting
+/// at most, so this is a bound on a loop, not a limit anyone meets.
+const MAX_REMOVALS: usize = 16;
+
+/// Remove the note that `password` reveals from `stego`.
+///
+/// The same password is needed as for [`reveal`], because it is what says
+/// where the note is; but the note is never decrypted, only located and
+/// destroyed. How depends on where it was:
+///
+/// - `meta`: the chunk or box is taken out. No pixel changes.
+/// - `lsb`: the bits that carried it are overwritten with random ones, and
+///   the image is written losslessly again. Nothing else changes.
+/// - `robust`: the blocks that carried it are scrambled and the image is
+///   encoded again at `quality`. This is a second lossy generation, so it
+///   costs a little detail; there is no way to take a note out of a lossy
+///   image without touching it.
+///
+/// The cover as it was before hiding cannot be recovered: hiding overwrote
+/// those bits. Afterwards the image is checked, and it is only returned if
+/// nothing can be found in it under this password any more.
+pub fn remove(stego: &[u8], password: &[u8], quality: u8) -> Result<Removed> {
+    if !(1..=100).contains(&quality) {
+        return Err(Error::InvalidOption("quality must be 1 to 100".into()));
+    }
+    let key = StegoKey::derive(password)?;
+    // Is there anything to remove? This also turns "not an image" into the
+    // right error before anything else is decided.
+    locate(stego, &key)?;
+    let format = Format::sniff(stego).ok_or_else(|| {
+        Error::Unsupported(format!(
+            "this is a {} image; a note can only be removed from a format katydid writes",
+            codec::describe(stego)
+        ))
+    })?;
+    let codec = format.codec();
+
+    let mut bytes = stego.to_vec();
+    let mut removed = Vec::new();
+    let mut lossy_quality = None;
+    while removed.len() < MAX_REMOVALS {
+        if let Some(without) = meta::remove(codec, &bytes, &key) {
+            bytes = without;
+            removed.push(Mode::Meta);
+            continue;
+        }
+        let mut img = codec::decode(&bytes)?;
+        if (1..=lsb::MAX_BITS).any(|bits| lsb::scrub(&mut img, &key, bits)) {
+            bytes = codec.encode_lossless(&img)?;
+            removed.push(Mode::Lsb);
+            continue;
+        }
+        if robust::LEVELS
+            .iter()
+            .any(|&level| robust::scrub(&mut img, &key, level))
+        {
+            // A robust note can outlive conversion to a lossless format;
+            // there the scrambled image is simply written exactly.
+            if codec.has_lossy() {
+                bytes = codec.encode_lossy(&img, quality)?;
+                lossy_quality = Some(quality);
+            } else {
+                bytes = codec.encode_lossless(&img)?;
+            }
+            removed.push(Mode::Robust);
+            continue;
+        }
+        break;
+    }
+    // Never hand back an image that still gives the note up.
+    match locate(&bytes, &key) {
+        Err(Error::NothingFound) => {}
+        Ok(_) => {
+            return Err(Error::Image(
+                "the note could not be removed completely".into(),
+            ))
+        }
+        Err(other) => return Err(other),
+    }
+    let (width, height) = codec::decode(&bytes)?.dimensions();
+    Ok(Removed {
+        bytes,
+        report: RemoveReport {
+            format,
+            removed,
+            width,
+            height,
+            quality: lossy_quality,
+        },
     })
 }
 
@@ -421,8 +564,9 @@ pub fn inspect_pixels(img: &RgbaImage, source_format: &'static str) -> CoverInfo
 /// further 32-byte tag per 64 KiB of note; for those this is the figure for a
 /// note under 64 KiB.
 pub fn overhead(cipher: Cipher) -> usize {
-    // Frame header + CRC, and the note's own flags + name length.
-    let framing = note::HEADER_LEN + note::TRAILER_LEN + 2;
+    // Frame header + CRC, and the note's own flags, type code and name
+    // length. (A type outside the built-in table costs its spelling too.)
+    let framing = note::HEADER_LEN + note::TRAILER_LEN + 3;
     framing
         + match cipher {
             Cipher::None => 0,
@@ -442,6 +586,11 @@ const DORADO_OVERHEAD: usize = 134;
 /// Whether `opts.mode` is available for `opts.format`, and if not, why.
 pub fn check_supported(format: Format, mode: Mode) -> std::result::Result<(), String> {
     let codec = format.codec();
+    // A missing encoder library is the real reason, whichever mode it is;
+    // the container mode can still add a note to an existing file.
+    if let (Some(why), true) = (codec.missing(), mode != Mode::Meta) {
+        return Err(why);
+    }
     match mode {
         Mode::Lsb if !codec.has_lossless() => Err(format!(
             "{} cannot be written losslessly here; use Lossy (robust) or Container",

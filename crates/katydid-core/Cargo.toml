@@ -1,6 +1,6 @@
 [package]
 name = "katydid-core"
-description = "The katydid steganography engine: hide and reveal notes in WebP and AVIF images."
+description = "The katydid steganography engine: hide and reveal notes in WebP, AVIF, PNG, JPEG and TIFF images."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -24,7 +24,7 @@ zeroize = { workspace = true }
 # Pixels in and out. `image` decodes covers (WebP, AVIF via the system dav1d,
 # plus PNG/JPEG as cover sources) and writes lossless WebP; `webp` (libwebp) is
 # the lossy WebP encoder; `ravif` (rav1e) the AVIF encoder.
-image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg", "avif", "avif-native"] }
+image = { version = "0.25", default-features = false, features = ["tiff", "webp", "png", "jpeg", "avif", "avif-native"] }
 webp = { version = "0.3", default-features = false }
 ravif = "0.13"
 rgb = "0.8"
@@ -37,8 +37,16 @@ flate2 = "1"
 zstd = "0.13"
 brotli = "8"
 thiserror = "2"
+# JPEG XL: decoded in pure Rust, so reading never needs libjxl; written
+# through libjxl if it is found when the program runs (see katydid-jxl).
+jxl-oxide = { version = "0.12.6", features = ["image"] }
+katydid-jxl = { path = "../katydid-jxl" }
 
 [dev-dependencies]
+katydid-fixtures = { workspace = true }
+# Randomized tests of everything that parses bytes it did not write.
+proptest = "1"
 tempfile = "3"
 crc32fast = "1"
 flate2 = "1"
+zstd = "0.13"

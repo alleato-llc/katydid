@@ -2,29 +2,12 @@
 
 use std::path::Path;
 
-use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+use katydid_fixtures::{decode_as, max_difference, pixels, workdir, ImageFormat, COVER_SIZE};
 use katydid_tui::app::{FieldId, Tone};
 use katydid_tui::{ui, App, Tab};
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
-
-fn workdir() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    let mut img = RgbaImage::new(320, 240);
-    let mut s = 7u32;
-    for (x, y, p) in img.enumerate_pixels_mut() {
-        s = s.wrapping_mul(1664525).wrapping_add(1013904223);
-        let n = (s >> 28) as u8;
-        *p = Rgba([(x / 2) as u8 + n, (y / 2) as u8 + n, 90 + n, 255]);
-    }
-    let mut bytes = Vec::new();
-    DynamicImage::ImageRgba8(img)
-        .write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png)
-        .unwrap();
-    std::fs::write(dir.path().join("cover.png"), bytes).unwrap();
-    dir
-}
 
 fn press(app: &mut App, code: KeyCode) {
     app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
@@ -113,7 +96,8 @@ fn it_opens_on_the_hide_form_with_the_engine_defaults() {
         "katydid",
         "F1 Hide",
         "F2 Reveal",
-        "F3 Inspect",
+        "F3 Remove",
+        "F4 Inspect",
         "Cover image",
         "Note text",
         "Cipher",
@@ -141,10 +125,21 @@ fn hide_then_reveal_a_text_note_entirely_by_keyboard() {
     let (tone, line) = headline(&app);
     assert_eq!(tone, Tone::Good, "{line}");
     assert!(line.contains("cover.webp"), "{line}");
-    assert!(dir.path().join("cover.webp").exists());
+    // The image itself, opened independently: a real WebP of the cover's
+    // size, showing the cover with each sample within one.
+    let image = decode_as(
+        &dir.path().join("cover.webp"),
+        ImageFormat::WebP,
+        COVER_SIZE,
+    );
+    let difference = max_difference(&pixels(COVER_SIZE.0, COVER_SIZE.1), &image);
+    assert!(
+        (1..=1).contains(&difference),
+        "samples moved by up to {difference}"
+    );
     let s = screen(&app);
     assert!(
-        s.contains("Hidden in") && s.contains("Used 84 of 28800 bytes"),
+        s.contains("Hidden in") && s.contains("Used 85 of 28800 bytes"),
         "{s}"
     );
 
@@ -232,6 +227,8 @@ fn focus_wraps_and_skips_hidden_fields() {
     press(&mut app, KeyCode::Tab);
     assert_eq!(app.focused().id, FieldId::Compression);
     press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focused().id, FieldId::MediaType);
+    press(&mut app, KeyCode::Tab);
     assert_eq!(app.focused().id, FieldId::Bits);
     press(&mut app, KeyCode::Tab);
     assert_eq!(
@@ -260,7 +257,8 @@ fn text_editing_keys() {
     type_keys(&mut app, "x");
     assert_eq!(app.value(FieldId::Format), "WebP");
     press(&mut app, KeyCode::Left);
-    assert_eq!(app.value(FieldId::Format), "AVIF", "choices wrap");
+    let last = katydid_core::Format::writable().last().unwrap().to_string();
+    assert_eq!(app.value(FieldId::Format), last, "choices wrap");
 }
 
 #[test]
@@ -270,6 +268,8 @@ fn tabs_switch_and_keep_their_own_state() {
     ctrl(&mut app, 'n');
     assert_eq!(app.tab(), Tab::Reveal);
     type_keys(&mut app, "image-there");
+    ctrl(&mut app, 'n');
+    assert_eq!(app.tab(), Tab::Remove);
     ctrl(&mut app, 'n');
     assert_eq!(app.tab(), Tab::Inspect);
     ctrl(&mut app, 'n');
@@ -336,7 +336,7 @@ fn mistakes_are_explained_in_the_result_panel() {
     press(&mut app, KeyCode::F(2));
     run(&mut app);
     assert_eq!(headline(&app).1, "Choose an image to read.");
-    press(&mut app, KeyCode::F(3));
+    press(&mut app, KeyCode::F(4));
     run(&mut app);
     assert_eq!(headline(&app).1, "Choose an image to examine.");
 }
@@ -419,7 +419,9 @@ fn a_hidden_file_is_saved_beside_the_image_under_its_own_name() {
         "{lines:?}"
     );
     assert!(
-        lines.iter().any(|l| l == "It is a file: plans.txt"),
+        lines
+            .iter()
+            .any(|l| l == "It is a file: plans.txt (9 bytes)"),
         "{lines:?}"
     );
 
@@ -439,7 +441,7 @@ fn compression_is_a_choice_and_its_effect_is_reported() {
     let dir = workdir();
     let prose = "It was the best of times, it was the worst of times. ".repeat(40);
     let mut app = App::new();
-    assert_eq!(app.value(FieldId::Compression), "Auto (smallest)");
+    assert_eq!(app.value(FieldId::Compression), "Default (Brotli)");
     assert!(screen(&app).contains("Compression"));
 
     fill(&mut app, FieldId::Cover, &path(dir.path(), "cover.png"));
@@ -451,10 +453,10 @@ fn compression_is_a_choice_and_its_effect_is_reported() {
     let lines: Vec<String> = app.output().lines.iter().map(|(_, l)| l.clone()).collect();
     let note = lines
         .iter()
-        .find(|l| l.starts_with("Note: "))
+        .find(|l| l.starts_with("Note: plain text (text/plain), "))
         .expect("a compression line");
     assert!(
-        note.starts_with("Note: 2120 bytes, ")
+        note.contains(", 2120 bytes, ")
             && note.contains("after Brotli")
             && note.ends_with("% smaller)"),
         "{note}"
@@ -464,7 +466,7 @@ fn compression_is_a_choice_and_its_effect_is_reported() {
     fill(&mut app, FieldId::Image, &path(dir.path(), "cover.webp"));
     run(&mut app);
     assert!(
-        screen(&app).contains("Compression: Brotli"),
+        screen(&app).contains("compressed with Brotli"),
         "{}",
         screen(&app)
     );
@@ -475,17 +477,138 @@ fn compression_is_a_choice_and_its_effect_is_reported() {
     choose(&mut app, FieldId::Overwrite, "Yes");
     run(&mut app);
     assert!(
-        screen(&app).contains("Note: 2120 bytes, stored uncompressed"),
+        screen(&app).contains("Note: plain text (text/plain), 2120 bytes, stored uncompressed"),
         "{}",
         screen(&app)
     );
 }
 
 #[test]
+fn the_note_type_is_detected_or_stated_and_shown_on_reveal() {
+    let dir = workdir();
+    let mut app = App::new();
+    fill(&mut app, FieldId::Cover, &path(dir.path(), "cover.png"));
+    fill(&mut app, FieldId::NoteText, r#"{"to":"oak","at":12}"#);
+    choose(&mut app, FieldId::Cipher, "None");
+    run(&mut app);
+    assert!(
+        screen(&app).contains("Note: JSON (application/json), 20 bytes"),
+        "{}",
+        screen(&app)
+    );
+
+    press(&mut app, KeyCode::F(2));
+    fill(&mut app, FieldId::Image, &path(dir.path(), "cover.webp"));
+    run(&mut app);
+    assert!(
+        screen(&app).contains("JSON (application/json), stored uncompressed"),
+        "{}",
+        screen(&app)
+    );
+    // A text note saved without a name takes its type's extension.
+    fill(&mut app, FieldId::SaveTo, &path(dir.path(), "kept.json"));
+    run(&mut app);
+    assert!(dir.path().join("kept.json").exists());
+
+    // Stated by hand, it overrides detection; nonsense is refused up front.
+    press(&mut app, KeyCode::F(1));
+    choose(&mut app, FieldId::Overwrite, "Yes");
+    fill(&mut app, FieldId::MediaType, "application/x-ledger");
+    run(&mut app);
+    assert!(
+        screen(&app).contains("Note: application/x-ledger (application/x-ledger)"),
+        "{}",
+        screen(&app)
+    );
+    fill(&mut app, FieldId::MediaType, "not a type");
+    run(&mut app);
+    assert_eq!(headline(&app).0, Tone::Bad);
+    assert!(
+        headline(&app).1.contains("is not a media type"),
+        "{:?}",
+        headline(&app)
+    );
+}
+
+#[test]
+fn a_note_is_removed_to_a_copy_or_over_the_original() {
+    let dir = workdir();
+    let mut app = App::new();
+    fill(&mut app, FieldId::Cover, &path(dir.path(), "cover.png"));
+    fill(&mut app, FieldId::NoteText, "to be removed");
+    fill(&mut app, FieldId::Password, "pw");
+    choose(&mut app, FieldId::Kdf, "light");
+    run(&mut app);
+    assert_eq!(headline(&app).0, Tone::Good);
+
+    // The Remove form: a copy by default, with the copy's fields on show.
+    press(&mut app, KeyCode::F(3));
+    assert_eq!(app.tab(), Tab::Remove);
+    assert_eq!(app.value(FieldId::Destination), "A new image");
+    let ids = |app: &App| app.fields().iter().map(|f| f.id).collect::<Vec<_>>();
+    assert!(ids(&app).contains(&FieldId::Output) && ids(&app).contains(&FieldId::Overwrite));
+
+    run(&mut app);
+    assert_eq!(
+        headline(&app),
+        (Tone::Bad, "Choose an image to remove the note from.".into())
+    );
+    fill(&mut app, FieldId::Image, &path(dir.path(), "cover.webp"));
+    fill(&mut app, FieldId::Password, "wrong");
+    run(&mut app);
+    assert!(
+        headline(&app).1.contains("no hidden note found"),
+        "{:?}",
+        headline(&app)
+    );
+    assert!(!dir.path().join("cover-clean.webp").exists());
+
+    fill(&mut app, FieldId::Password, "pw");
+    run(&mut app);
+    let s = screen(&app);
+    assert!(s.contains("Removed the note; saved a clean copy to"), "{s}");
+    assert!(s.contains("It was hidden in: Lossless (pixel LSB)"), "{s}");
+    assert!(
+        s.contains("Only the bits that carried the note were changed."),
+        "{s}"
+    );
+    // A real image of the cover's picture, with the original left as it was.
+    let clean = decode_as(
+        &dir.path().join("cover-clean.webp"),
+        ImageFormat::WebP,
+        COVER_SIZE,
+    );
+    assert!(max_difference(&pixels(COVER_SIZE.0, COVER_SIZE.1), &clean) <= 1);
+
+    // Over the original: the copy's fields go away, and the file is replaced.
+    choose(&mut app, FieldId::Destination, "Overwrite");
+    assert!(!ids(&app).contains(&FieldId::Output) && !ids(&app).contains(&FieldId::Overwrite));
+    run(&mut app);
+    assert!(
+        headline(&app).1.starts_with("Removed the note from"),
+        "{:?}",
+        headline(&app)
+    );
+
+    // Neither image gives the note up now.
+    press(&mut app, KeyCode::F(2));
+    for name in ["cover.webp", "cover-clean.webp"] {
+        fill(&mut app, FieldId::Image, &path(dir.path(), name));
+        fill(&mut app, FieldId::Password, "pw");
+        run(&mut app);
+        assert!(
+            headline(&app).1.contains("no hidden note found"),
+            "{name}: {:?}",
+            headline(&app)
+        );
+    }
+}
+
+#[test]
 fn inspect_lists_capacities() {
     let dir = workdir();
     let mut app = App::new();
-    press(&mut app, KeyCode::F(3));
+    press(&mut app, KeyCode::F(4));
     fill(&mut app, FieldId::Image, &path(dir.path(), "cover.png"));
     run(&mut app);
     let s = screen(&app);
@@ -510,7 +633,7 @@ fn the_ui_stays_responsive_while_working_and_ignores_a_second_enter() {
     assert!(app.busy());
     assert!(screen(&app).contains("Working..."));
     press(&mut app, KeyCode::Enter); // must not start a second job
-    press(&mut app, KeyCode::F(3)); // switching tabs mid-job is fine
+    press(&mut app, KeyCode::F(4)); // switching tabs mid-job is fine
     assert!(app.output().lines.is_empty());
 
     // The interactive loop's own path: poll with tick() until it lands.

@@ -1,8 +1,9 @@
 //! The note (what gets hidden) and the frame (how its bytes are laid out).
 //!
 //! A **note** is text or a named file. Its plaintext encoding is
-//! `flags | name_len | name | data`, where `data` is compressed as the user
-//! chose (see `compress`) and `flags` records how.
+//! `flags | type | name_len | name | data`, where `type` says what kind of
+//! data it is (see `media`), `data` is compressed as the user chose (see
+//! `compress`), and `flags` records how.
 //!
 //! A **frame** wraps the (possibly encrypted) note for a carrier:
 //!
@@ -20,6 +21,7 @@
 use crate::compress::{self, Compression};
 use crate::crypto::{self, Cipher, KdfCost};
 use crate::error::{Error, Result};
+use crate::media::MediaType;
 
 /// What kind of thing a note holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,35 +80,54 @@ impl Note {
         }
     }
 
-    fn encode(&self, compression: Compression) -> (Vec<u8>, Packing) {
-        let name = self.file_name().unwrap_or("").as_bytes();
+    /// Encode for sealing. `media_type` is the user's statement of what the
+    /// note holds; without one it is detected from the content and name.
+    fn encode(
+        &self,
+        compression: Compression,
+        media_type: Option<&MediaType>,
+    ) -> (Vec<u8>, Packing) {
+        let name = self.file_name().unwrap_or("");
+        let media_type = match media_type {
+            Some(stated) => stated.clone(),
+            None => MediaType::detect(&self.data, self.file_name()),
+        };
         let (used, data) = compress::pack(&self.data, compression);
-        let mut flags = used.code() << CODEC_SHIFT;
+        let mut flags = FLAG_TYPED | (used.code() << CODEC_SHIFT);
         if matches!(self.kind, NoteKind::File { .. }) {
             flags |= FLAG_FILE;
         }
-        let mut out = Vec::with_capacity(2 + name.len() + data.len());
+        let mut out = Vec::with_capacity(8 + name.len() + data.len());
         out.push(flags);
+        media_type.encode(&mut out);
         out.push(name.len() as u8);
-        out.extend_from_slice(name);
+        out.extend_from_slice(name.as_bytes());
         out.extend_from_slice(&data);
         let packing = Packing {
             compression: used,
             original_bytes: self.data.len(),
             packed_bytes: data.len(),
+            media_type,
         };
         (out, packing)
     }
 
-    fn decode(bytes: &[u8]) -> Result<(Self, Compression)> {
+    fn decode(bytes: &[u8]) -> Result<(Self, Compression, MediaType)> {
         let bad = || Error::Malformed("note encoding is truncated".into());
-        let (&flags, rest) = bytes.split_first().ok_or_else(bad)?;
-        let (&name_len, rest) = rest.split_first().ok_or_else(bad)?;
-        if flags & !(FLAG_FILE | CODEC_MASK) != 0 {
+        let (&flags, mut rest) = bytes.split_first().ok_or_else(bad)?;
+        if flags & !(FLAG_FILE | CODEC_MASK | FLAG_TYPED) != 0 {
             return Err(Error::Malformed("unknown note flags".into()));
         }
         let codec = Compression::from_code((flags & CODEC_MASK) >> CODEC_SHIFT)
             .ok_or_else(|| Error::Malformed("unknown note compression".into()))?;
+        let stored_type = if flags & FLAG_TYPED != 0 {
+            let (media_type, used) = MediaType::decode(rest)?;
+            rest = &rest[used..];
+            Some(media_type)
+        } else {
+            None
+        };
+        let (&name_len, rest) = rest.split_first().ok_or_else(bad)?;
         if rest.len() < name_len as usize {
             return Err(bad());
         }
@@ -121,7 +142,11 @@ impl Note {
         } else {
             NoteKind::Text
         };
-        Ok((Note { kind, data }, codec))
+        let note = Note { kind, data };
+        // A note written before types were recorded: work it out now.
+        let media_type =
+            stored_type.unwrap_or_else(|| MediaType::detect(&note.data, note.file_name()));
+        Ok((note, codec, media_type))
     }
 }
 
@@ -131,9 +156,11 @@ const FLAG_FILE: u8 = 1;
 /// the algorithm was a choice, so those still read.
 const CODEC_SHIFT: u8 = 1;
 const CODEC_MASK: u8 = 0b0000_1110;
+/// The note carries its media type, right after the flags.
+const FLAG_TYPED: u8 = 0b0001_0000;
 
 /// What compression did to a note's content.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Packing {
     /// The algorithm the note is stored in (never `Auto`).
     pub compression: Compression,
@@ -141,6 +168,21 @@ pub struct Packing {
     pub original_bytes: usize,
     /// Content size as stored, before encryption and framing.
     pub packed_bytes: usize,
+    /// What the note holds, as stated or detected.
+    pub media_type: MediaType,
+}
+
+/// A frame, opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    /// The note.
+    pub note: Note,
+    /// The cipher it was protected with.
+    pub cipher: Cipher,
+    /// The compression it was stored in.
+    pub compression: Compression,
+    /// What it holds: as recorded, or detected for a note with no record.
+    pub media_type: MediaType,
 }
 
 /// Reduce a name to a safe final path component of at most 255 bytes.
@@ -202,12 +244,13 @@ pub fn seal_frame(
     password: &[u8],
     cost: KdfCost,
     compression: Compression,
+    media_type: Option<&MediaType>,
 ) -> Result<(Vec<u8>, Packing)> {
     let mut frame = Vec::new();
     frame.extend_from_slice(&MAGIC);
     frame.push(VERSION);
     frame.push(cipher.code());
-    let (plain, packing) = note.encode(compression);
+    let (plain, packing) = note.encode(compression, media_type);
     let body = crypto::seal(cipher, password, cost, &frame[..AAD_LEN], &plain)?;
     let len = u32::try_from(body.len())
         .map_err(|_| Error::InvalidOption("note is larger than 4 GiB".into()))?;
@@ -219,7 +262,7 @@ pub fn seal_frame(
 }
 
 /// Open a complete frame (header, body, CRC) recovered by a carrier.
-pub fn open_frame(frame: &[u8], password: &[u8]) -> Result<(Note, Cipher, Compression)> {
+pub fn open_frame(frame: &[u8], password: &[u8]) -> Result<Opened> {
     let header = Header::parse(frame).ok_or(Error::NothingFound)?;
     if frame.len() != HEADER_LEN + header.rest_len() {
         return Err(Error::Malformed(
@@ -238,6 +281,11 @@ pub fn open_frame(frame: &[u8], password: &[u8]) -> Result<(Note, Cipher, Compre
         &frame[..AAD_LEN],
         &signed[HEADER_LEN..],
     )?;
-    let (note, compression) = Note::decode(&plain)?;
-    Ok((note, header.cipher, compression))
+    let (note, compression, media_type) = Note::decode(&plain)?;
+    Ok(Opened {
+        note,
+        cipher: header.cipher,
+        compression,
+        media_type,
+    })
 }

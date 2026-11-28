@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Least privilege: the jobs only read code.
+permissions:
+  contents: read
+
+# A new push to the same ref supersedes the run in flight.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The gate from CLAUDE.md: format, lint, test. One job, because the three
+  # share a build and the whole suite takes seconds once it is compiled.
+  rust:
+    name: fmt, clippy, test
+    # macOS, to match where katydid is developed: the GUI crate has a
+    # macOS-only dependency (the window material) and its Linux build would
+    # need a GTK toolchain that nothing else here uses.
+    runs-on: macos-latest
+    env:
+      CARGO_TERM_COLOR: always
+      # The GUI tests render the real widget tree. Use iced's software
+      # renderer rather than depend on the runner having a usable GPU.
+      ICED_TEST_BACKEND: tiny-skia
+    steps:
+      # katydid depends on three sibling projects by relative path
+      # (../rime, ../dorado, ../foxtrot), so all four are checked out side by
+      # side, as they sit on a development machine.
+      - uses: actions/checkout@v4
+        with:
+          path: katydid
+      - uses: actions/checkout@v4
+        with:
+          repository: alleato-llc/rime
+          path: rime
+      - uses: actions/checkout@v4
+        with:
+          repository: alleato-llc/dorado
+          path: dorado
+      - uses: actions/checkout@v4
+        with:
+          repository: alleato-llc/foxtrot
+          path: foxtrot
+
+      # AVIF decoding links the system dav1d. libjxl is not linked; it is
+      # installed so the JPEG XL encoder tests run here and do not skip.
+      - name: Install dav1d and libjxl
+        run: brew install dav1d jpeg-xl
+
+      # Pinned, not "stable": clippy runs with -D warnings, and a new lint in
+      # a new release should be adopted on purpose, not break the build.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: katydid
+
+      - name: Format
+        working-directory: katydid
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        working-directory: katydid
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        working-directory: katydid
+        run: cargo test --workspace
+
+  # The landing page builds on its own: no Rust, no siblings.
+  web:
+    name: web build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build

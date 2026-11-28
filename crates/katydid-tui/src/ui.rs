@@ -91,7 +91,7 @@ pub fn render(app: &App, frame: &mut Frame) {
     );
 
     frame.render_widget(
-        Paragraph::new("Tab/\u{2191}\u{2193} field   \u{2190}\u{2192} change   Enter run   F1-F3 or ^N/^P tab   ^U clear   Esc quit")
+        Paragraph::new("Tab/\u{2191}\u{2193} field   \u{2190}\u{2192} change   Enter run   F1-F4 or ^N/^P tab   ^U clear   Esc quit")
             .style(Style::new().fg(Color::DarkGray)),
         inset(keys),
     );

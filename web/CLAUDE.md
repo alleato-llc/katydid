@@ -50,8 +50,10 @@ reimplement any of the engine in TypeScript to fake one.
   on the compression cards and in that section's sample output come from one
   real run (530 bytes of repeated prose, AES-256-GCM, the sample cover);
   re-run it if an algorithm's level changes.
-- State each mode's limits where the mode is described: `lsb` is WebP only,
+- State each mode's limits where the mode is described: `lsb` is WebP, PNG, TIFF and JPEG XL only, PNG and TIFF have no `robust`,
   `robust` survives one encode, `meta` is visible to anyone listing chunks.
+- JPEG XL writing depends on libjxl being installed at run time; say so
+  wherever the page says JPEG XL can be written.
 - Keep the stack minimal: Astro + Preact + TypeScript. Do not add a UI
   framework or dependencies without asking first.
 - `REPO` in `src/pages/index.astro` is the single source for the repository

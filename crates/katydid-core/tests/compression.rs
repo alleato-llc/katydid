@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{fast, png};
+use common::{fast, noise, png, prose};
 use katydid_core::compress::{self, Compression};
 use katydid_core::crypto::KdfCost;
 use katydid_core::note::{self, Note};
@@ -11,26 +11,9 @@ use katydid_core::{hide, reveal, Cipher, Error, HideOptions};
 const PW: &[u8] = b"correct horse";
 const ALGORITHMS: [Compression; 3] = [Compression::Deflate, Compression::Zstd, Compression::Brotli];
 
-fn prose() -> String {
-    "It was the best of times, it was the worst of times, it was the age of wisdom. ".repeat(40)
-}
-
-/// Bytes no algorithm can shrink.
-fn noise(n: usize) -> Vec<u8> {
-    let mut s = 0x9E37_79B9_u32;
-    (0..n)
-        .map(|_| {
-            s ^= s << 13;
-            s ^= s >> 17;
-            s ^= s << 5;
-            (s >> 24) as u8
-        })
-        .collect()
-}
-
 /// A frame around `note`, unencrypted, so the note's own bytes are visible.
 fn plain_frame(note: &Note, compression: Compression) -> Vec<u8> {
-    note::seal_frame(note, Cipher::None, b"", KdfCost::LIGHT, compression)
+    note::seal_frame(note, Cipher::None, b"", KdfCost::LIGHT, compression, None)
         .unwrap()
         .0
 }
@@ -56,11 +39,11 @@ fn every_choice_round_trips_and_is_reported_both_ways() {
         let report = &hidden.report;
         assert_ne!(
             report.compression,
-            Compression::Auto,
+            Compression::Default,
             "the report names what was used"
         );
         assert_eq!(report.note_bytes, note.data.len());
-        if compression != Compression::Auto {
+        if compression != Compression::Default {
             assert_eq!(
                 report.compression, compression,
                 "an explicit choice is used as asked"
@@ -101,37 +84,42 @@ fn each_algorithm_really_shrinks_text_and_none_does_not() {
 }
 
 #[test]
-fn auto_keeps_the_smallest_result() {
-    let cover = png(160, 120);
-    let note = Note::text(prose());
-    let report = |compression| {
-        let opts = HideOptions {
-            compression,
-            cipher: Cipher::None,
-            ..fast()
-        };
-        hide(&cover, &note, b"", &opts).unwrap().report
+fn the_default_is_one_pass_of_brotli_kept_only_if_it_helps() {
+    // On text it is Brotli, and exactly what asking for Brotli gives.
+    let text = prose();
+    let (used, packed) = compress::pack(text.as_bytes(), Compression::Default);
+    assert_eq!(used, Compression::Brotli);
+    assert_eq!(compress::DEFAULT_ALGORITHM, Compression::Brotli);
+    assert_eq!(
+        packed,
+        compress::pack(text.as_bytes(), Compression::Brotli).1
+    );
+
+    // And it is reported as the algorithm it used, not as "default".
+    let opts = HideOptions {
+        cipher: Cipher::None,
+        ..fast()
     };
-    let auto = report(Compression::Auto);
-    let smallest = ALGORITHMS
-        .map(|a| report(a).packed_bytes)
-        .into_iter()
-        .min()
-        .unwrap();
-    assert_eq!(auto.packed_bytes, smallest);
-    assert!(ALGORITHMS.contains(&auto.compression));
+    assert_eq!(opts.compression, Compression::Default);
+    let report = hide(&png(160, 120), &Note::text(text), b"", &opts)
+        .unwrap()
+        .report;
+    assert_eq!(report.compression, Compression::Brotli);
 }
 
 #[test]
-fn auto_stores_incompressible_data_as_it_is() {
+fn the_default_stores_incompressible_data_as_it_is() {
+    // Where naming an algorithm would grow the note, the default does not.
     let data = noise(4000);
-    let (used, packed) = compress::pack(&data, Compression::Auto);
-    assert_eq!(used, Compression::None);
-    assert_eq!(packed, data);
+    assert!(compress::pack(&data, Compression::Brotli).1.len() > data.len());
+    assert_eq!(
+        compress::pack(&data, Compression::Default),
+        (Compression::None, data)
+    );
 
     // And an empty note has nothing to gain either.
     assert_eq!(
-        compress::pack(b"", Compression::Auto),
+        compress::pack(b"", Compression::Default),
         (Compression::None, Vec::new())
     );
 }
@@ -230,12 +218,23 @@ fn every_algorithm_round_trips_awkward_inputs() {
 fn notes_written_before_compression_was_a_choice_still_read() {
     // Those notes had a single "deflated" flag: bit 1 of the flags byte, with
     // raw DEFLATE data after it. Deflate must keep exactly that encoding.
+    // The compression code sits in bits 1 to 3 whatever else the flags say.
+    let codec = |frame: &[u8]| (frame[note::HEADER_LEN] >> 1) & 0b111;
     let frame = plain_frame(&Note::text(prose()), Compression::Deflate);
-    assert_eq!(frame[note::HEADER_LEN], 0b0000_0010, "text note, deflate");
-    let file = plain_frame(&Note::file("n", prose().into_bytes()), Compression::Deflate);
-    assert_eq!(file[note::HEADER_LEN], 0b0000_0011, "file note, deflate");
-    let stored = plain_frame(&Note::text("x"), Compression::None);
-    assert_eq!(stored[note::HEADER_LEN], 0, "text note, stored");
+    assert_eq!(
+        codec(&frame),
+        1,
+        "deflate is code 1: the old flag, bit 1 alone"
+    );
+    assert_eq!(codec(&plain_frame(&Note::text("x"), Compression::None)), 0);
+    assert_eq!(
+        codec(&plain_frame(&Note::text(prose()), Compression::Zstd)),
+        2
+    );
+    assert_eq!(
+        codec(&plain_frame(&Note::text(prose()), Compression::Brotli)),
+        3
+    );
 
     // An old-style frame built by hand reads back.
     let mut body = vec![0b0000_0010, 0];
@@ -248,16 +247,18 @@ fn notes_written_before_compression_was_a_choice_still_read() {
     old.extend(&body);
     old.extend([0; 4]);
     reseal(&mut old);
-    let (opened, _, compression) = note::open_frame(&old, b"").unwrap();
-    assert_eq!(opened.as_text(), Some("written by an older katydid"));
-    assert_eq!(compression, Compression::Deflate);
+    let opened = note::open_frame(&old, b"").unwrap();
+    assert_eq!(opened.note.as_text(), Some("written by an older katydid"));
+    assert_eq!(opened.compression, Compression::Deflate);
+    // It carries no type, so one is worked out on the way in.
+    assert_eq!(opened.media_type.mime(), "text/plain");
 }
 
 #[test]
 fn an_unknown_algorithm_code_or_flag_is_refused() {
     let frame = plain_frame(&Note::text("x"), Compression::None);
-    // Codes 4 to 7 are unassigned; bits 4 to 7 are not flags at all.
-    for flags in [4u8 << 1, 7 << 1, 0b0001_0000, 0b1000_0000] {
+    // Codes 4 to 7 are unassigned; bits 5 to 7 are not flags at all.
+    for flags in [4u8 << 1, 7 << 1, 0b0010_0000, 0b1000_0000] {
         let mut forged = frame.clone();
         forged[note::HEADER_LEN] = flags;
         reseal(&mut forged);
@@ -277,7 +278,8 @@ fn damaged_compressed_data_is_an_error_not_a_panic() {
     for algorithm in ALGORITHMS {
         let frame = plain_frame(&Note::text(prose()), algorithm);
         let mut rejected = 0;
-        for i in note::HEADER_LEN + 2..frame.len() - 4 {
+        // Past the flags, type and name length: the compressed data itself.
+        for i in note::HEADER_LEN + 3..frame.len() - 4 {
             let mut bad = frame.clone();
             bad[i] ^= 0x5A;
             reseal(&mut bad);
@@ -305,6 +307,10 @@ fn names_parse_and_print() {
     assert_eq!(Compression::parse("br"), Some(Compression::Brotli));
     assert_eq!(Compression::parse("off"), Some(Compression::None));
     assert_eq!(Compression::parse("lzma"), None);
-    assert_eq!(Compression::default(), Compression::Auto);
+    assert_eq!(Compression::default(), Compression::Default);
+    assert_eq!(Compression::parse("default"), Some(Compression::Default));
+    // There is no try-them-all mode.
+    assert_eq!(Compression::parse("auto"), None);
+    assert_eq!(Compression::ALL.len(), 5);
     assert_eq!(Compression::Brotli.to_string(), "Brotli");
 }

@@ -1,6 +1,6 @@
 [package]
 name = "katydid-cli"
-description = "The katydid command line: hide and reveal notes in WebP and AVIF images."
+description = "The katydid command line: hide and reveal notes in WebP, AVIF, PNG, JPEG and TIFF images."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -18,5 +18,4 @@ rpassword = "7"
 zeroize = { workspace = true }
 
 [dev-dependencies]
-tempfile = "3"
-image = { version = "0.25", default-features = false, features = ["png"] }
+katydid-fixtures = { workspace = true }

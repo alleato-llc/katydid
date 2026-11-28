@@ -1,21 +1,24 @@
 //! Compression of a note's content before it is encrypted.
 //!
-//! A smaller note changes fewer pixels and leaves more room, so compressing
-//! is nearly always right; but which algorithm wins depends on the data, and
-//! the choice is the user's to make. [`Compression`] is that choice:
+//! A smaller note changes fewer pixels and leaves more room, so a note is
+//! compressed unless the user says otherwise. [`Compression`] is the choice:
 //!
-//! - **Auto** (the default) tries every algorithm and keeps whichever result
-//!   is smallest, including "none" when nothing helps. Already-compressed
-//!   data (a JPEG, a zip, ciphertext) ends up stored as it is.
+//! - **Default** runs one algorithm, Brotli, and keeps the result only if it
+//!   is smaller. Already-compressed data (a JPEG, a zip, ciphertext) comes
+//!   out no smaller and is stored as it is.
 //! - **None** stores the bytes untouched.
 //! - **Deflate**, **Zstandard** and **Brotli** use exactly that algorithm,
 //!   as asked, even when it makes the note a little larger. An explicit
 //!   choice is honoured rather than second-guessed; the report shows the
 //!   sizes so the cost is visible.
 //!
-//! Each algorithm runs at its strongest setting. Notes are small and the
-//! Argon2id step dominates the time, so there is nothing to gain from a
-//! faster, weaker level.
+//! There is deliberately no "try them all and keep the best": that is three
+//! times the work to save, typically, a handful of bytes. Someone who needs
+//! those bytes can name the algorithm.
+//!
+//! Brotli is the default because notes are mostly short text, which is what
+//! its built-in dictionary is for. Each algorithm runs at its strongest
+//! setting: notes are small and the Argon2id step dominates the time.
 //!
 //! The algorithm used is recorded inside the encrypted note, so revealing
 //! needs no option. Decompression is capped: the size a note inflates to is
@@ -28,9 +31,9 @@ use crate::error::{Error, Result};
 /// How a note's content is compressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Compression {
-    /// Try everything and keep the smallest result.
+    /// One pass of the default algorithm (Brotli), kept if it helps.
     #[default]
-    Auto,
+    Default,
     /// Store the bytes as they are.
     None,
     /// DEFLATE (RFC 1951), the algorithm inside zip and gzip.
@@ -41,32 +44,26 @@ pub enum Compression {
     Brotli,
 }
 
+/// The algorithm [`Compression::Default`] runs.
+pub const DEFAULT_ALGORITHM: Compression = Compression::Brotli;
+
 /// Ceiling on a decompressed note, so a crafted note cannot be a zip bomb.
 const MAX_NOTE_BYTES: u64 = 256 * 1024 * 1024;
-
-/// Above this, Auto leaves Brotli out. At its strongest setting Brotli
-/// compresses around a megabyte a second, which is a long wait on a large
-/// file for a result Zstandard usually comes close to.
-const AUTO_BROTLI_LIMIT: usize = 8 * 1024 * 1024;
 
 impl Compression {
     /// Every choice, in menu order.
     pub const ALL: [Compression; 5] = [
-        Compression::Auto,
+        Compression::Default,
         Compression::None,
         Compression::Deflate,
         Compression::Zstd,
         Compression::Brotli,
     ];
 
-    /// The algorithms themselves: what a stored note can actually be in.
-    const ALGORITHMS: [Compression; 3] =
-        [Compression::Deflate, Compression::Zstd, Compression::Brotli];
-
     /// The name used on the command line.
     pub fn id(self) -> &'static str {
         match self {
-            Compression::Auto => "auto",
+            Compression::Default => "default",
             Compression::None => "none",
             Compression::Deflate => "deflate",
             Compression::Zstd => "zstd",
@@ -77,7 +74,7 @@ impl Compression {
     /// A label for menus.
     pub fn label(self) -> &'static str {
         match self {
-            Compression::Auto => "Auto (smallest)",
+            Compression::Default => "Default (Brotli)",
             Compression::None => "None",
             Compression::Deflate => "Deflate",
             Compression::Zstd => "Zstandard",
@@ -89,7 +86,7 @@ impl Compression {
     pub fn parse(s: &str) -> Option<Compression> {
         let s = s.to_ascii_lowercase();
         Some(match s.as_str() {
-            "auto" | "best" | "smallest" => Compression::Auto,
+            "default" => Compression::Default,
             "none" | "off" | "store" => Compression::None,
             "deflate" | "zlib" | "gzip" => Compression::Deflate,
             "zstd" | "zstandard" => Compression::Zstd,
@@ -98,11 +95,11 @@ impl Compression {
         })
     }
 
-    /// The code stored in the note's flags. `Auto` is a way of choosing, not
-    /// a stored form, so it has none.
+    /// The code stored in the note's flags. `Default` is a way of choosing,
+    /// not a stored form, so it has none.
     pub(crate) fn code(self) -> u8 {
         match self {
-            Compression::Auto | Compression::None => 0,
+            Compression::Default | Compression::None => 0,
             Compression::Deflate => 1,
             Compression::Zstd => 2,
             Compression::Brotli => 3,
@@ -128,28 +125,21 @@ impl std::fmt::Display for Compression {
 }
 
 /// Compress `data` as `choice` asks. Returns the algorithm actually used
-/// (never `Auto`) and the bytes to store.
+/// (never `Default`) and the bytes to store.
 pub fn pack(data: &[u8], choice: Compression) -> (Compression, Vec<u8>) {
+    let stored = || (Compression::None, data.to_vec());
     match choice {
-        Compression::None => (Compression::None, data.to_vec()),
-        Compression::Auto => {
-            let mut best = (Compression::None, data.to_vec());
-            for algorithm in Compression::ALGORITHMS {
-                if algorithm == Compression::Brotli && data.len() > AUTO_BROTLI_LIMIT {
-                    continue;
-                }
-                // Strictly smaller, so ties go to the earlier, plainer form.
-                if let Some(packed) = compress(algorithm, data).filter(|p| p.len() < best.1.len()) {
-                    best = (algorithm, packed);
-                }
-            }
-            best
-        }
+        Compression::None => stored(),
+        // One pass, kept only if it is strictly smaller.
+        Compression::Default => match compress(DEFAULT_ALGORITHM, data) {
+            Some(packed) if packed.len() < data.len() => (DEFAULT_ALGORITHM, packed),
+            _ => stored(),
+        },
         algorithm => match compress(algorithm, data) {
             Some(packed) => (algorithm, packed),
             // An encoder failing on in-memory data is not expected; store
             // the note rather than lose it.
-            None => (Compression::None, data.to_vec()),
+            None => stored(),
         },
     }
 }
@@ -161,36 +151,52 @@ pub fn packed_len(data: &[u8], choice: Compression) -> (Compression, usize) {
     (used, packed.len())
 }
 
-/// Undo [`pack`].
+/// Undo [`pack`], refusing anything that would inflate past the 256 MiB cap.
 pub fn unpack(algorithm: Compression, data: &[u8]) -> Result<Vec<u8>> {
+    unpack_within(algorithm, data, MAX_NOTE_BYTES)
+}
+
+/// [`unpack`] with the cap as a parameter: at most `limit` bytes come out,
+/// and input that would produce more is refused without being fully
+/// inflated. `unpack` is this at the real cap; the parameter exists so the
+/// cap's behaviour can be tested without a quarter-gigabyte fixture.
+pub fn unpack_within(algorithm: Compression, data: &[u8], limit: u64) -> Result<Vec<u8>> {
     let bad = |_| Error::Malformed(format!("note data is not valid {}", algorithm.id()));
+    let too_large = || Error::Malformed("note is implausibly large".into());
     let mut out = Vec::new();
-    let limit = MAX_NOTE_BYTES + 1;
+    // One byte past the limit is enough to know it was exceeded.
+    let read_limit = limit.saturating_add(1);
     match algorithm {
-        Compression::None | Compression::Auto => return Ok(data.to_vec()),
+        Compression::None | Compression::Default => {
+            return if data.len() as u64 > limit {
+                Err(too_large())
+            } else {
+                Ok(data.to_vec())
+            };
+        }
         Compression::Deflate => flate2::read::DeflateDecoder::new(data)
-            .take(limit)
+            .take(read_limit)
             .read_to_end(&mut out)
             .map_err(bad)?,
         Compression::Zstd => zstd::stream::read::Decoder::new(data)
             .map_err(bad)?
-            .take(limit)
+            .take(read_limit)
             .read_to_end(&mut out)
             .map_err(bad)?,
         Compression::Brotli => brotli::Decompressor::new(data, 4096)
-            .take(limit)
+            .take(read_limit)
             .read_to_end(&mut out)
             .map_err(bad)?,
     };
-    if out.len() as u64 > MAX_NOTE_BYTES {
-        return Err(Error::Malformed("note is implausibly large".into()));
+    if out.len() as u64 > limit {
+        return Err(too_large());
     }
     Ok(out)
 }
 
 fn compress(algorithm: Compression, data: &[u8]) -> Option<Vec<u8>> {
     match algorithm {
-        Compression::Auto | Compression::None => Some(data.to_vec()),
+        Compression::Default | Compression::None => Some(data.to_vec()),
         Compression::Deflate => {
             let mut encoder =
                 flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());

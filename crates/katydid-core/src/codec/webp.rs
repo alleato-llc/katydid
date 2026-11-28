@@ -97,6 +97,26 @@ impl Codec for WebP {
             .map(|c| c.data.to_vec())
             .collect()
     }
+
+    fn detach(&self, file: &[u8], ours: &dyn Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+        let chunks = chunks(file)?;
+        let is_ours = |c: &Chunk<'_>| c.fourcc == NOTE_CHUNK && ours(c.data);
+        if !chunks.iter().any(is_ours) {
+            return None;
+        }
+        // Everything else is copied through in order, including a VP8X
+        // header an earlier attach may have added: it describes the image
+        // correctly with or without a note chunk after it.
+        let mut body = b"WEBP".to_vec();
+        for c in chunks.iter().filter(|c| !is_ours(c)) {
+            push_chunk(&mut body, c.fourcc, c.data);
+        }
+        let mut out = Vec::with_capacity(body.len() + 8);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&body);
+        Some(out)
+    }
 }
 
 struct Chunk<'a> {

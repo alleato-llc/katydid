@@ -8,17 +8,17 @@ const frontends = [
   {
     name: "katydid",
     badge: "command line",
-    body: "hide, reveal, inspect and list. Results go to stdout and everything else to stderr, so it pipes, and hide, reveal and inspect can answer in JSON. The password comes from a prompt, an environment variable or a file. Nothing is overwritten unless you ask, and the cover image never is.",
+    body: "hide, reveal, remove, inspect and list. Results go to stdout and everything else to stderr, so it pipes, and hide, reveal, remove and inspect can answer in JSON. The password comes from a prompt, an environment variable or a file. Nothing is overwritten unless you ask, and the cover image never is.",
   },
   {
     name: "katydid tui",
     badge: "terminal",
-    body: "The same three jobs as forms you tab through, in the terminal. Only the options the chosen mode uses are shown, and the work runs off the input thread so the screen stays live.",
+    body: "Hide, reveal, remove and inspect as forms you tab through, in the terminal. Only the options the chosen mode uses are shown, and the work runs off the input thread so the screen stays live.",
   },
   {
     name: "katydid-gui",
     badge: "desktop",
-    body: "A window with a live preview of the image and a meter for how much of its capacity the note will use. It follows the system's light or dark appearance, and on macOS uses a unified title bar and the system window material.",
+    body: "A window with tabs to hide, reveal and remove, a live preview of the image and a meter for how much of its capacity the note will use. It follows the system's light or dark appearance, and on macOS uses a unified title bar and the system window material.",
   },
 ];
 
@@ -30,7 +30,7 @@ const modeRows = [
     name: "lsb",
     cells: [
       "The lowest bit or two of each color value, in an order set by the password",
-      "Lossless WebP",
+      "Lossless WebP, PNG, TIFF or JPEG XL",
       "405,000 bytes (double with 2 bits)",
       "Lossless copies only",
     ],
@@ -39,7 +39,7 @@ const modeRows = [
     name: "robust",
     cells: [
       "The brightness of small blocks, with Reed-Solomon error correction",
-      "Lossy WebP or AVIF",
+      "Lossy WebP, AVIF, JPEG or JPEG XL",
       "6,831 / 1,666 / 407 bytes at strength 1 / 2 / 3",
       "Its own lossy encoding",
     ],
@@ -47,7 +47,7 @@ const modeRows = [
   {
     name: "meta",
     cells: [
-      "A container chunk (WebP) or free box (AVIF), beside the image data",
+      "A container chunk (WebP, PNG), free box (AVIF), application segments (JPEG), private tag (TIFF) or private box (JPEG XL), beside the image data",
       "The cover's own bytes, untouched",
       "No practical limit",
       "Byte-exact copies",
@@ -55,19 +55,37 @@ const modeRows = [
   },
 ];
 
-// How a note is compressed before it is encrypted. The figures in the
-// section below come from running each choice on the same 530 bytes of
-// repetitive text; they are measured, not typical.
+const noteKinds = [
+  {
+    name: "Text",
+    badge: "shown",
+    body: "Prose, JSON, a PEM key, YAML, base64, a URL. Shown when revealed, and saved under an extension that fits what it is: note.json, not note.txt.",
+  },
+  {
+    name: "A file",
+    badge: "saved",
+    body: "A PDF, an archive, another image. Stored byte for byte, with its name, and saved under that name when revealed.",
+  },
+  {
+    name: "Its type",
+    badge: "detected",
+    body: "Recorded as a media type. Worked out from the content's signature, then the file name, then a look at the text, or stated with --type.",
+  },
+];
+
+// How a note is compressed before it is encrypted. The figures come from
+// running each choice on the same 530 bytes of repetitive text; they are
+// measured, not typical.
 const compression = [
   {
-    name: "Auto",
-    badge: "default",
-    body: "Tries all three algorithms and keeps the smallest result. When nothing helps, as with a JPEG or a zip, the note is stored as it is.",
+    name: "Default",
+    badge: "530 → 45 bytes",
+    body: "One pass of Brotli, kept only if it makes the note smaller. Data that is already compressed, a JPEG or a zip, is stored as it is.",
   },
   {
     name: "Brotli",
     badge: "530 → 45 bytes",
-    body: "Usually the smallest for short text, which is most notes. Auto picked it for the sample.",
+    body: "The default's algorithm, by name. Usually the smallest for short text, which is most notes.",
   },
   {
     name: "Deflate",
@@ -77,7 +95,7 @@ const compression = [
   {
     name: "Zstandard",
     badge: "530 → 55 bytes",
-    body: "A modern general-purpose algorithm. Close to the others on text, and the one Auto relies on for very large files.",
+    body: "A modern general-purpose algorithm, close to the others on text.",
   },
   {
     name: "None",
@@ -111,17 +129,17 @@ const ciphers = [
 ---
 
 <Layout
-  title="katydid: hide notes in WebP and AVIF images"
-  description="A steganography tool for WebP and AVIF: hide a note or a file in an image and read it back, from the command line, a terminal UI, or a desktop window. Three embedding modes, Argon2id-keyed encryption, and plain statements of what each mode does and does not survive."
+  title="katydid: hide notes in WebP, AVIF, PNG, JPEG, TIFF and JPEG XL images"
+  description="A steganography tool for WebP, AVIF, PNG, JPEG, TIFF and JPEG XL: hide a note or a file in an image and read it back, from the command line, a terminal UI, or a desktop window. Three embedding modes, Argon2id-keyed encryption, and plain statements of what each mode does and does not survive."
 >
   <section class="hero">
     <div class="wrap">
-      <span class="eyebrow">Steganography · WebP and AVIF · Rust</span>
+      <span class="eyebrow">Steganography · six image formats · Rust</span>
       <h1>katydid</h1>
       <p class="tagline">Hide a note in a picture. Read it back.</p>
       <p class="lead">
         A katydid is the insect that looks like a leaf. This one hides text or a
-        whole file inside a WebP or AVIF image, encrypted under a password, in
+        whole file of any kind inside a WebP, AVIF, PNG, JPEG, TIFF or JPEG XL image, encrypted under a password, in
         one of three ways that trade capacity against what the image can go
         through afterwards. One engine, with a command line, a terminal UI and
         a desktop window on top.
@@ -148,8 +166,7 @@ const ciphers = [
         />
       </div>
       <p class="shot-caption">
-        The desktop window, hiding a note. The picture is a generated sample,
-        not a photograph.
+        The desktop window, hiding a note.
       </p>
     </div>
   </section>
@@ -178,7 +195,7 @@ const ciphers = [
 
       <h3 style="margin: 2rem 0 0.6rem; font-size: 1.05rem;">In the terminal</h3>
       <pre class="terminal mono"><code><span class="dim">┌ katydid ─────────────────────────────────────────────────────────────────────────┐
-│</span> <span class="hl">F1 Hide</span> <span class="dim">│</span> F2 Reveal <span class="dim">│</span> F3 Inspect                                                 <span class="dim">│
+│</span> <span class="hl">F1 Hide</span> <span class="dim">│</span> F2 Reveal <span class="dim">│</span> F3 Remove <span class="dim">│</span> F4 Inspect                                     <span class="dim">│
 └──────────────────────────────────────────────────────────────────────────────────┘
 ┌──────────────────────────────────────────────────────────────────────────────────┐
 │</span>  Cover image      ~/Pictures/dusk.png                                            <span class="dim">│
@@ -190,16 +207,17 @@ const ciphers = [
 │</span>  Cipher           AES-256-GCM (standard)                                         <span class="dim">│
 │</span>  Password         •••••••                                                        <span class="dim">│
 │</span>  Argon2id cost    standard                                                       <span class="dim">│
-│</span>  Compression      Auto (smallest)                                                <span class="dim">│
+│</span>  Compression      Default (Brotli)                                               <span class="dim">│
+│</span>  Type                                                                            <span class="dim">│
 │</span>  Bits per sample  1                                                              <span class="dim">│
 │</span>  Overwrite        No                                                             <span class="dim">│
 └──────────────────────────────────────────────────────────────────────────────────┘
- Lossless: exact pixels (WebP). Lossy: survives compression. Container: beside the
- image data.
+ Lossless: exact pixels (WebP, PNG, TIFF). Lossy: survives compression (WebP, AVIF,
+ JPEG). Container: beside the image data.
 ┌ Result ──────────────────────────────────────────────────────────────────────────┐
 │Fill in the form and press Enter.                                                 │
 └──────────────────────────────────────────────────────────────────────────────────┘
- Tab/↑↓ field   ←→ change   Enter run   F1-F3 or ^N/^P tab   ^U clear   Esc quit</span></code></pre>
+ Tab/↑↓ field   ←→ change   Enter run   F1-F4 or ^N/^P tab   ^U clear   Esc quit</span></code></pre>
     </div>
   </section>
 
@@ -234,15 +252,22 @@ const ciphers = [
       </div>
       <p class="fine">
         <strong>lsb</strong> moves each color value by at most 1 (3 with two
-        bits) and is WebP only: the Rust AV1 encoder has no true lossless mode,
-        so an AVIF's pixels would not come back exactly.{" "}
+        bits) and needs a lossless format, so it is WebP, PNG, TIFF and JPEG XL only: JPEG is
+        always lossy, and the Rust AV1 encoder has no true lossless mode, so
+        an AVIF's pixels would not come back exactly.{" "}
         <strong>robust</strong> is the lossy mode. The writer encodes, decodes
         its own output and checks the note reads back; if it does not, it
-        raises strength, then quality, and says so.{" "}
-        <strong>meta</strong> changes no pixel and works on any existing WebP
-        or AVIF. Notes are compressed before they are encrypted, and every
+        raises strength, then quality, and says so. PNG and TIFF have no lossy encoding,
+        so they have no robust mode; JPEG has no transparency, so a transparent
+        cover is laid over white.{" "}
+        <strong>meta</strong> changes no pixel and works on any existing image
+        in the six formats. TIFF is written uncompressed, so its files
+        are large. JPEG XL is the one format with all three modes besides
+        WebP. It is read on any machine; writing its pixels uses the libjxl
+        library if it is installed, and if it is not, JPEG XL is left out of
+        the format menus and everything else works as before. Notes are compressed before they are encrypted, and every
         frontend reports the size before and after; framing plus encryption
-        then add 72 to 246 bytes.
+        then add 73 to 247 bytes.
       </p>
 
       <div class="shot-frame">
@@ -270,13 +295,53 @@ const ciphers = [
     </div>
   </section>
 
+  <section id="notes">
+    <div class="wrap">
+      <h2>Any data, and it knows what it is</h2>
+      <p class="sub">
+        A note is bytes, so anything fits: there is no need to base64 a file to
+        hide it. Each note also records what it holds, inside the encryption,
+        so reading it back tells you what you have before you open it.
+      </p>
+      <div class="grid">
+        {
+          noteKinds.map((k) => (
+            <div class="card">
+              <h3>
+                {k.name}
+                <span class="badge">{k.badge}</span>
+              </h3>
+              <p>{k.body}</p>
+            </div>
+          ))
+        }
+      </div>
+      <pre class="snippet mono" style="margin-top: 1.2rem;"><code>$ katydid hide photo.png --text '&#123;"to":"oak","at":12&#125;' --cipher none
+Hidden in photo.webp
+Used 37 of 405000 bytes (Lossless (pixel LSB), None (unencrypted))
+Note: JSON (application/json), 20 bytes, stored uncompressed
+
+$ katydid reveal photo.webp --out kept.json
+Found a note: Lossless (pixel LSB), 1 bit(s) per sample, None (unencrypted)
+JSON (application/json), stored uncompressed
+Saved 20 bytes to kept.json</code></pre>
+      <p class="fine">
+        The type is a label, not a guarantee: it is whatever the person who hid
+        the note said or detection concluded, and katydid never opens or runs a
+        note because of it. Twenty-six common types cost one byte; any other
+        costs its spelling.
+      </p>
+    </div>
+  </section>
+
   <section id="compression">
     <div class="wrap">
       <h2>Compressed the way you choose</h2>
       <p class="sub">
         A note is compressed before it is encrypted. A smaller note changes
-        fewer pixels and leaves more room, so the default does the sensible
-        thing; but the choice is yours, and you are told what it did.
+        fewer pixels and leaves more room, so by default it is compressed
+        once, with Brotli; but the choice is yours, and you are told what it
+        did.
       </p>
       <div class="grid">
         {
@@ -291,16 +356,16 @@ const ciphers = [
           ))
         }
       </div>
-      <pre class="snippet mono" style="margin-top: 1.2rem;"><code>$ katydid hide photo.png --file prose.txt --compress auto
-hid 126 of 405000 bytes in photo.webp (lsb, aes-256-gcm)
-note: 530 bytes, 45 after Brotli (91% smaller)</code></pre>
+      <pre class="snippet mono" style="margin-top: 1.2rem;"><code>$ katydid hide photo.png --file prose.txt
+Hidden in photo.webp
+Used 127 of 405000 bytes (Lossless (pixel LSB), AES-256-GCM (standard))
+Note: plain text (text/plain), 530 bytes, 45 after Brotli (91% smaller)</code></pre>
       <p class="fine">
         An algorithm you name is used as asked, even on data it cannot shrink;
-        the report then shows what that cost, and only Auto falls back to
-        storing the note plain. The algorithm is recorded inside the encrypted
-        note, so reading it back needs no flag. Each one runs at its strongest
-        setting: notes are small, and deriving the key takes far longer than
-        compressing.
+        the report then shows what that cost, and only the default falls back
+        to storing the note plain. There is no mode that tries them all: that
+        is several times the work for a few bytes. The algorithm is recorded
+        inside the encrypted note, so reading it back needs no flag.
       </p>
     </div>
   </section>
@@ -333,7 +398,7 @@ note: 530 bytes, 45 after Brotli (91% smaller)</code></pre>
     <div class="wrap">
       <h2>How it works</h2>
       <p class="sub">
-        A note passes through the same few steps whichever mode carries it.
+        A note passes through the same six steps whichever mode carries it.
         None of them is novel; the work is in putting them in the right order.
       </p>
       <div class="layers">
@@ -341,11 +406,22 @@ note: 530 bytes, 45 after Brotli (91% smaller)</code></pre>
           <div>
             <b>The note is packed.</b>
             <span>
-              {" "}Text, or a file with its name, compressed with the algorithm
-              you choose: Deflate, Zstandard, Brotli, none, or the default,
-              which tries all three and keeps the smallest. A revealed file's
-              name is reduced to a bare name, so a note can never choose the
-              directory it is written to.
+              {" "}Text, or a file with its name. What it holds is recorded too
+              (JSON, a PNG, a PEM key), detected from the content or stated by
+              you, so reveal can say what it found. A revealed file's name is
+              reduced to a bare name, so a note can never choose the directory
+              it is written to.
+            </span>
+          </div>
+        </div>
+        <div class="layer">
+          <div>
+            <b>It is compressed.</b>
+            <span>
+              {" "}One pass of Brotli by default, kept only if the result is
+              smaller, or the algorithm you name. This has to come before
+              encryption: ciphertext looks like noise and does not compress.
+              Fewer bytes also means fewer pixels changed.
             </span>
           </div>
         </div>
@@ -375,7 +451,7 @@ note: 530 bytes, 45 after Brotli (91% smaller)</code></pre>
             <span>
               {" "}The lossless and lossy carriers work on decoded pixels and know
               nothing about file formats. Formats sit behind one trait, which is
-              how PNG or JPEG would be added.
+              how PNG and JPEG were added.
             </span>
           </div>
         </div>
@@ -389,6 +465,75 @@ note: 530 bytes, 45 after Brotli (91% smaller)</code></pre>
           </div>
         </div>
       </div>
+
+      <h3 class="flow-title">The two directions</h3>
+      <p class="sub">
+        Revealing is hiding run backwards, with one difference: hide is told
+        the mode and the cipher, and reveal has to find them out.
+      </p>
+      <figure class="flow">
+        <div class="lane">
+          <h4>Hide</h4>
+          <ol>
+            <li class="io">Note, cover image, password</li>
+            <li><b>Pack</b><span>text or file, name, type</span></li>
+            <li><b>Compress</b><span>Brotli, kept only if smaller</span></li>
+            <li><b>Encrypt and frame</b><span>Argon2id key, the cipher you chose</span></li>
+            <li><b>Place</b><span>the password whitens the bytes and orders the slots</span></li>
+            <li><b>Embed</b><span>low bits, block brightness, or a container chunk</span></li>
+            <li><b>Encode and check</b><span>decode the result and read the note back</span></li>
+            <li class="io">An image in the format you chose</li>
+          </ol>
+        </div>
+        <div class="lane">
+          <h4>Reveal</h4>
+          <ol>
+            <li class="io">Image, password</li>
+            <li><b>Decode</b><span>the container, then the pixels</span></li>
+            <li><b>Search</b><span>each mode and setting, reading in the password's order</span></li>
+            <li><b>Recognise the frame</b><span>header and checksum; error correction in the lossy mode</span></li>
+            <li><b>Decrypt</b><span>the cipher and Argon2id cost are read from the frame</span></li>
+            <li><b>Decompress</b><span>the algorithm is recorded in the note; size is capped</span></li>
+            <li><b>Unpack</b><span>text or file, name, type</span></li>
+            <li class="io">The note, or "nothing found"</li>
+          </ol>
+        </div>
+      </figure>
+      <p class="fine">
+        If no mode yields a frame, or the frame does not decrypt, the answer is
+        the same "nothing found": a wrong password and an empty image cannot be
+        told apart.
+      </p>
+
+      <h3 class="flow-title">Taking a note back out</h3>
+      <p class="sub">
+        <code>katydid remove</code>, and the Remove tab in the terminal UI and
+        the window, destroy the note the password reveals. You choose whether
+        the clean image is written as a new file (the default) or over the
+        original. It needs the same password as reveal, because the password
+        is what says where the note is.
+      </p>
+      <ul class="checks">
+        <li>
+          <b>Container mode</b>: the chunk or box is taken out. No pixel
+          changes.
+        </li>
+        <li>
+          <b>Lossless mode</b>: the bits that carried the note are overwritten
+          with random ones. Nothing else changes.
+        </li>
+        <li>
+          <b>Lossy mode</b>: the blocks that carried it are scrambled and the
+          image is encoded again, which costs a little detail. There is no way
+          to take a note out of a lossy image without touching it.
+        </li>
+        <li>
+          <b>Cleaned, not restored</b>: the bits a note replaced are gone, so
+          the original cover does not come back. The result is checked before
+          it is written: if anything still reads under that password, nothing
+          is written.
+        </li>
+      </ul>
     </div>
   </section>
 
@@ -404,7 +549,9 @@ note: 530 bytes, 45 after Brotli (91% smaller)</code></pre>
         <li>
           <b>Every combination round-trips</b>: each supported pairing of
           format, mode and cipher is hidden and revealed, including notes that
-          fill a cover to its last byte.
+          fill a cover to its last byte. A second sweep runs every compression
+          choice and every setting of each mode's own control, in all six
+          formats.
         </li>
         <li>
           <b>Failure is checked too</b>: a wrong password, a clean image, a
@@ -414,12 +561,25 @@ note: 530 bytes, 45 after Brotli (91% smaller)</code></pre>
         <li>
           <b>Hostile input is bounded</b>: an absurd Argon2id cost read from an
           image is refused before it is paid, inflated size is capped, and a
-          file name carrying a path is stripped.
+          file name carrying a path is stripped. A damaged image that would
+          keep its decoder busy without end is given up on after a deadline
+          you can set. Every parser of bytes it did not write is run against
+          random and damaged input, and none may panic.
         </li>
         <li>
           <b>The command line is tested by running it</b>, the terminal UI by
           key presses against an in-memory terminal, and the window through its
           state machine and a headless render of the real widgets.
+        </li>
+        <li>
+          <b>Outputs are opened by something else</b>: an image a frontend
+          writes is decoded by an independent library, and its format, size
+          and distance from the cover are checked before the note is revealed.
+        </li>
+        <li>
+          <b>Removal is checked</b>: after a note is removed, nothing reads
+          back under its password, the file is still a valid image, and a
+          note under another password in the same image is untouched.
         </li>
         <li>
           <b>Limits are pinned as tests</b>: that a lossless note does not
@@ -435,7 +595,8 @@ note: 530 bytes, 45 after Brotli (91% smaller)</code></pre>
       <p class="sub">
         katydid is a Rust workspace. It builds against sibling checkouts of
         rime, dorado and foxtrot, and needs the system dav1d library to decode
-        AVIF.
+        AVIF. libjxl is optional and is looked for when the program runs, not
+        when it is built.
       </p>
       <pre class="snippet mono"><code>cargo build --release
 

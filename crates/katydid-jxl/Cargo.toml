@@ -1,0 +1,10 @@
+[package]
+name = "katydid-jxl"
+description = "Run-time binding to the libjxl JPEG XL encoder, for katydid. The only unsafe code in the workspace outside the GUI's window chrome."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+libloading = "0.9"

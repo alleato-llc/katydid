@@ -2,25 +2,12 @@
 
 mod common;
 
-use common::{fast, pixels, png};
+use common::{fast, noise, pixels, png};
 use image::{ImageFormat, Rgba};
 use katydid_core::codec;
 use katydid_core::{hide, inspect, reveal, Cipher, Error, Format, HideOptions, Mode, Note};
 
 const PW: &[u8] = b"correct horse";
-
-/// Bytes that do not compress, so capacity tests measure what they claim to.
-fn noise(n: usize) -> Vec<u8> {
-    let mut s = 0x9E3779B9u32;
-    (0..n)
-        .map(|_| {
-            s ^= s << 13;
-            s ^= s >> 17;
-            s ^= s << 5;
-            (s >> 24) as u8
-        })
-        .collect()
-}
 
 // --- lsb -------------------------------------------------------------------
 
@@ -197,7 +184,10 @@ fn a_tampered_encrypted_note_fails_closed() {
 fn robust_output_is_really_lossy_and_much_smaller_than_lossless() {
     let cover = png(640, 480);
     let lossless = hide(&cover, &Note::text("x"), PW, &fast()).unwrap();
-    for format in Format::ALL {
+    for format in Format::writable()
+        .into_iter()
+        .filter(|f| f.codec().has_lossy())
+    {
         let opts = HideOptions {
             format,
             mode: Mode::Robust,
@@ -295,7 +285,10 @@ fn robust_survives_saturated_and_flat_covers() {
     for value in [0u8, 128, 255] {
         let img = image::RgbaImage::from_pixel(512, 512, Rgba([value, value, value, 255]));
         let cover = common::encode(&img, ImageFormat::Png);
-        for format in Format::ALL {
+        for format in Format::writable()
+            .into_iter()
+            .filter(|f| f.codec().has_lossy())
+        {
             let opts = HideOptions {
                 format,
                 mode: Mode::Robust,
@@ -414,7 +407,7 @@ fn meta_holds_a_note_far_larger_than_the_pixels_could() {
 
 #[test]
 fn hiding_again_in_meta_replaces_or_supersedes_the_old_note() {
-    for format in Format::ALL {
+    for format in Format::writable() {
         let opts = HideOptions {
             format,
             mode: Mode::Meta,
@@ -454,9 +447,10 @@ fn a_meta_note_under_another_password_is_not_mistaken_for_ours() {
 #[test]
 fn stego_images_open_in_an_independent_decoder() {
     // `image` is the decoder here too, but it shares nothing with the chunk
-    // and box writers under test: a malformed container fails this.
+    // and box writers under test: a malformed container fails this. (It
+    // does not read JPEG XL, whose container has its own test in `jxl.rs`.)
     let cover = png(96, 64);
-    for format in Format::ALL {
+    for format in Format::writable().into_iter().filter(|&f| f != Format::Jxl) {
         let opts = HideOptions {
             format,
             mode: Mode::Meta,
