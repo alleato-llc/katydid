@@ -124,7 +124,13 @@ components *look* is pinned by rime's own golden images, not here.
   run a note because of it. The extension a text note is saved under comes
   from katydid's own table, not from the note.
 - **Wrong password and "nothing here" are indistinguishable** (`NothingFound`).
-  Do not add an error that tells them apart.
+  Do not add an error that tells them apart. `probe` reports only what the
+  file's structure already shows to anyone (a note with no password, or a
+  blob in the container); it must never learn to see a passworded note in
+  the pixels, and its wording must not read as "nothing is hidden".
+- **A default output name never says what made it.** `files::default_output`
+  adds `-copy`, not the tool's name. The output format follows the cover
+  (`files::format_for_cover`) until the user chooses one.
 - **Lossy output is verified before it is returned.** `hide` decodes what it
   encoded and extracts the note; never return bytes that skipped this.
 - **Values read from an image are untrusted**: Argon2id cost is bounded before

@@ -15,7 +15,7 @@ use katydid_core::{Cipher, Compression, Format, KdfCost, MediaType, Mode};
     name = "katydid",
     version,
     about = "Hide notes in WebP, AVIF, PNG, JPEG and TIFF images, and read them back.",
-    after_help = "Examples:\n  katydid hide photo.png -t \"meet at noon\"            # -> photo.webp, AES-256-GCM, prompts for a password\n  katydid hide photo.jpg -f plans.pdf -o out.avif    # lossy AVIF that still carries the file\n  katydid reveal photo.webp\n  katydid remove photo.webp --in-place               # destroy the note, keep the picture\n  katydid inspect photo.png                          # how much fits\n  katydid tui                                        # the same, interactively"
+    after_help = "Examples:\n  katydid hide photo.png -t \"meet at noon\"            # -> photo-copy.png, AES-256-GCM, prompts for a password\n  katydid hide photo.jpg -f plans.pdf -o out.avif    # lossy AVIF that still carries the file\n  katydid reveal photo-copy.png\n  katydid remove photo-copy.png --in-place               # destroy the note, keep the picture\n  katydid inspect photo.png                          # how much fits\n  katydid tui                                        # the same, interactively"
 )]
 pub struct Cli {
     /// Give up on decoding an image after this many seconds (0: never).
@@ -71,7 +71,8 @@ pub struct PasswordArgs {
 pub struct HideArgs {
     /// Cover image: WebP, AVIF, PNG or JPEG.
     pub cover: PathBuf,
-    /// Output image. Default: the cover's name with the format's extension.
+    /// Output image. Default: beside the cover, with "-copy" added to its
+    /// name (or the cover's name with the new extension, if --format differs).
     #[arg(short, long, value_name = "PATH")]
     pub out: Option<PathBuf>,
     /// Note text. Without --text or --file the note is read from stdin.
@@ -80,8 +81,8 @@ pub struct HideArgs {
     /// Hide this file (its name is kept so reveal can restore it).
     #[arg(short, long, value_name = "PATH")]
     pub file: Option<PathBuf>,
-    /// Output format [default: from --out's extension, else webp].
-    #[arg(long, value_parser = parse_format, value_name = "webp|avif")]
+    /// Output format [default: from --out's extension, else the cover's].
+    #[arg(long, value_parser = parse_format, value_name = "FORMAT")]
     pub format: Option<Format>,
     /// How to embed: lsb (lossless pixels), robust (survives lossy encoding),
     /// meta (container chunk, pixels untouched) [default: lsb for webp, robust for avif].

@@ -123,7 +123,23 @@ fn default_output_follows_the_format_and_never_names_the_cover() {
     );
     assert_eq!(
         files::default_output(&p("a/photo.webp"), Format::WebP),
-        p("a/photo-katydid.webp")
+        p("a/photo-copy.webp")
+    );
+    // The name is plain on purpose: it must not say what made the file.
+    for format in Format::ALL {
+        let ext = format.codec().extensions()[0];
+        let out = files::default_output(&p(&format!("x.{ext}")), format);
+        assert_eq!(out, p(&format!("x-copy.{ext}")));
+        assert!(!out.to_string_lossy().contains("katydid"));
+    }
+    // Either spelling of one format counts as the cover's own, and is kept.
+    assert_eq!(
+        files::default_output(&p("a/photo.jpeg"), Format::Jpeg),
+        p("a/photo-copy.jpeg")
+    );
+    assert_eq!(
+        files::default_output(&p("scan.TIF"), Format::Tiff),
+        p("scan-copy.TIF")
     );
     assert_eq!(
         files::default_output(&p("photo"), Format::Avif),
@@ -244,7 +260,7 @@ fn the_form_is_checked_once_with_one_wording() {
     let plan = form("c.webp", "").plan().unwrap();
     assert_eq!(
         plan.output,
-        Path::new("c-katydid.webp"),
+        Path::new("c-copy.webp"),
         "never the cover itself"
     );
     let plan = form("c.png", "elsewhere/o.webp").plan().unwrap();
@@ -584,5 +600,26 @@ fn the_removal_report_describes_what_each_mode_cost() {
     assert_eq!(
         lines[1],
         "It was hidden in: Container (metadata), then Lossless (pixel LSB)"
+    );
+}
+
+#[test]
+fn the_output_format_follows_the_covers_name() {
+    let of = |name: &str| files::format_for_cover(Path::new(name));
+    assert_eq!(of("a/photo.png"), Format::Png);
+    assert_eq!(of("photo.JPG"), Format::Jpeg);
+    assert_eq!(of("photo.jpeg"), Format::Jpeg);
+    assert_eq!(of("photo.avif"), Format::Avif);
+    assert_eq!(of("scan.tif"), Format::Tiff);
+    assert_eq!(of("photo.webp"), Format::WebP);
+    // Nothing katydid writes: the default.
+    for name in ["photo", "photo.gif", "photo.bmp", ""] {
+        assert_eq!(of(name), Format::default(), "{name:?}");
+    }
+    // JPEG XL only where its encoder was found.
+    let jxl = Format::Jxl.codec().missing().is_none();
+    assert_eq!(
+        of("photo.jxl"),
+        if jxl { Format::Jxl } else { Format::default() }
     );
 }

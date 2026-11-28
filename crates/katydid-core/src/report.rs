@@ -11,7 +11,8 @@ use std::path::Path;
 
 use crate::codec::Codec;
 use crate::{
-    Compression, CoverInfo, Format, HideOptions, HideReport, Mode, NoteKind, RemoveReport, Revealed,
+    Compression, CoverInfo, Format, HideOptions, HideReport, Mode, NoteKind, Probe, RemoveReport,
+    Revealed,
 };
 
 /// Whether hiding had to use a higher quality or strength than was asked
@@ -112,6 +113,25 @@ pub fn remove_lines(report: &RemoveReport, output: &Path, in_place: bool) -> Vec
         "The picture itself was not touched.".to_string()
     });
     lines
+}
+
+/// What to tell someone about an image before they have given a password:
+/// a short verdict, then a sentence.
+pub fn probe_lines(probe: Probe) -> (&'static str, &'static str) {
+    match probe {
+        Probe::OpenNote(_) => (
+            "A note is here",
+            "This image holds a note that needs no password. Press Reveal to read it.",
+        ),
+        Probe::Attached => (
+            "Something is here",
+            "There is something tucked into this file beside the picture. If it is a note, its password will open it.",
+        ),
+        Probe::NoSign => (
+            "Nothing shows",
+            "No sign of a note without a password. One hidden in the pixels only shows itself to the right password.",
+        ),
+    }
 }
 
 /// The report after inspecting a cover.

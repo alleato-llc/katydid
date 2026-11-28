@@ -11,10 +11,10 @@ use katydid_core::files::{
 use katydid_core::report;
 use katydid_core::Compression;
 use katydid_core::MediaType;
-use katydid_core::RemoveReport;
 use katydid_core::{
     Cipher, CoverInfo, Format, HideOptions, HideReport, KdfCost, Mode, NoteKind, Revealed,
 };
+use katydid_core::{Probe, RemoveReport};
 use rime::theme::{builtin_themes, Palette};
 use rime::widgets::{SecretHandle, Texture};
 use zeroize::Zeroizing;
@@ -135,12 +135,15 @@ pub struct Loaded {
     pub height: u32,
     /// RGBA pixels, downscaled to at most [`PREVIEW_MAX`] a side.
     pub rgba: Vec<u8>,
+    /// What shows without a password; looked for only on the Reveal tab.
+    pub probe: Option<Probe>,
 }
 
 /// A preview held in state: the texture is built once, when the pixels arrive.
 pub struct Preview {
     pub path: PathBuf,
     pub info: CoverInfo,
+    pub probe: Option<Probe>,
     pub texture: Texture,
 }
 
@@ -169,6 +172,12 @@ pub enum Message {
     SystemAppearance(bool),
     /// The window exists; time to ask for its native material.
     WindowOpened(iced::window::Id),
+    /// A file is being dragged over the window.
+    FileHovered,
+    /// The drag left, or ended without a drop.
+    FileHoverEnded,
+    /// A file was dropped on the window.
+    FileDropped(PathBuf),
     /// Whether the native window material is in place.
     Material(bool),
     /// A press on the header's empty space: drag the window, as a title bar
@@ -287,7 +296,9 @@ impl Job {
                     })
                     .map_err(|e| e.to_string()),
             ),
-            Job::Load { tab, path } => Message::Loaded(tab, load(&path).map(Arc::new)),
+            Job::Load { tab, path } => {
+                Message::Loaded(tab, load(&path, tab == Tab::Reveal).map(Arc::new))
+            }
             Job::Measure { path, compression } => {
                 let name = path.file_name().and_then(|n| n.to_str());
                 let measured = std::fs::read(&path)
@@ -299,8 +310,10 @@ impl Job {
     }
 }
 
-fn load(path: &Path) -> Result<Loaded, String> {
+fn load(path: &Path, probe: bool) -> Result<Loaded, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // A failed probe is not worth failing the preview over.
+    let probe = probe.then(|| katydid_core::probe(&bytes).ok()).flatten();
     let img = katydid_core::codec::decode(&bytes).map_err(|e| e.to_string())?;
     let info = katydid_core::inspect_pixels(&img, katydid_core::codec::describe(&bytes));
     let longest = img.width().max(img.height());
@@ -317,6 +330,7 @@ fn load(path: &Path) -> Result<Loaded, String> {
         width: shown.width(),
         height: shown.height(),
         rgba: shown.into_raw(),
+        probe,
     })
 }
 
@@ -364,6 +378,8 @@ pub struct App {
     pub output: String,
     /// The user typed or picked the output; stop deriving it from the cover.
     output_custom: bool,
+    /// The user picked the output format, so it no longer follows the cover.
+    format_custom: bool,
     /// An output path the Save dialog confirmed, which may be overwritten.
     output_confirmed: Option<PathBuf>,
     pub replace: bool,
@@ -393,6 +409,8 @@ pub struct App {
 
     /// The tab whose job is running, if any.
     pub working: Option<Tab>,
+    /// A file is being dragged over the window right now.
+    pub drop_hover: bool,
     pub shot: Option<shot::Shot>,
     dialogs: Box<dyn Dialogs>,
     /// Where the theme choice is remembered; `None` to not persist.
@@ -433,6 +451,7 @@ impl App {
             strength: defaults.strength,
             output: String::new(),
             output_custom: false,
+            format_custom: false,
             output_confirmed: None,
             replace: false,
             hide_password: SecretHandle::new(),
@@ -453,6 +472,7 @@ impl App {
             remove_feedback: None,
             remove_preview: None,
             working: None,
+            drop_hover: false,
             shot: None,
             dialogs,
             theme_file,
@@ -617,6 +637,19 @@ impl App {
                 }
             }
 
+            Message::FileHovered => self.drop_hover = true,
+            Message::FileHoverEnded => self.drop_hover = false,
+            Message::FileDropped(path) => {
+                self.drop_hover = false;
+                // One image, ready on every tab: as the cover to hide in,
+                // and as the image to reveal from or remove from. Whichever
+                // the user meant, it is already there.
+                let path = path.display().to_string();
+                let mut effects = self.set_cover(path.clone());
+                effects.extend(self.set_image(path.clone()));
+                effects.extend(self.set_remove_image(path));
+                return effects;
+            }
             Message::Cover(path) => return self.set_cover(path),
             Message::BrowseCover => {
                 if let Some(path) = self.dialogs.open("Choose a cover image") {
@@ -642,21 +675,8 @@ impl App {
                 }
             }
             Message::Format(format) => {
-                self.format = format;
-                if katydid_core::check_supported(format, self.mode).is_err() {
-                    self.mode = self.modes().first().copied().unwrap_or_default();
-                }
-                if self.output_custom {
-                    // Keep a hand-picked name, but not a now-wrong extension.
-                    let ext = format.codec().extensions()[0];
-                    self.output = Path::new(&self.output)
-                        .with_extension(ext)
-                        .display()
-                        .to_string();
-                    self.output_confirmed = None;
-                } else {
-                    self.suggest_output();
-                }
+                self.format_custom = true;
+                self.set_format(format);
             }
             Message::Mode(mode) => {
                 if katydid_core::check_supported(self.format, mode).is_ok() {
@@ -795,9 +815,31 @@ impl App {
         Vec::new()
     }
 
+    fn set_format(&mut self, format: Format) {
+        self.format = format;
+        if katydid_core::check_supported(format, self.mode).is_err() {
+            self.mode = self.modes().first().copied().unwrap_or_default();
+        }
+        if self.output_custom {
+            // Keep a hand-picked name, but not a now-wrong extension.
+            let ext = format.codec().extensions()[0];
+            self.output = Path::new(&self.output)
+                .with_extension(ext)
+                .display()
+                .to_string();
+            self.output_confirmed = None;
+        } else {
+            self.suggest_output();
+        }
+    }
+
     fn set_cover(&mut self, path: String) -> Vec<Effect> {
         self.cover = path;
         self.cover_preview = None;
+        // What goes in is what comes out, until the user says otherwise.
+        if !self.format_custom && !self.cover.trim().is_empty() {
+            self.set_format(files::format_for_cover(&expand(&self.cover)));
+        }
         if !self.output_custom {
             self.suggest_output();
         }
@@ -863,6 +905,7 @@ impl App {
                 *slot = Some(Preview {
                     path: loaded.path.clone(),
                     info: loaded.info.clone(),
+                    probe: loaded.probe,
                     texture: Texture::new(pixels),
                 });
             }

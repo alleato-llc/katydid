@@ -498,6 +498,56 @@ fn locate(stego: &[u8], key: &StegoKey) -> Result<(Vec<u8>, Mode, Option<u8>)> {
     Err(Error::NothingFound)
 }
 
+/// What can be told about an image without its password.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Probe {
+    /// It holds a note that needs no password, found in this mode.
+    OpenNote(Mode),
+    /// Something is stored in its container where the `meta` mode puts a
+    /// note. It may be one, under a password, or it may be another tool's.
+    Attached,
+    /// Nothing shows. That is not the same as nothing being there.
+    NoSign,
+}
+
+/// Look for signs of a note in `stego` without a password.
+///
+/// Two things can be seen that way, and no more. A note hidden with no
+/// password at all is simply found. And the `meta` mode stores its note in a
+/// chunk or box that anyone listing the file's parts can see, so its
+/// presence shows even when its contents do not.
+///
+/// A note in the pixels under a password cannot be detected here, by design:
+/// the password decides where it lies, and without it there is nothing to
+/// find. So [`Probe::NoSign`] means only that, and this tells a caller
+/// nothing that the file's own structure does not already give away.
+pub fn probe(stego: &[u8]) -> Result<Probe> {
+    let key = StegoKey::derive(b"")?;
+    match locate(stego, &key) {
+        Ok((frame, mode, _)) => {
+            // Found where an empty password points. It is an open note only
+            // if it also opens with one; a frame under a cipher does not.
+            if note::open_frame(&frame, b"").is_ok() {
+                return Ok(Probe::OpenNote(mode));
+            }
+        }
+        Err(Error::NothingFound) => {}
+        Err(other) => return Err(other),
+    }
+    let attached = Format::sniff(stego).is_some_and(|format| {
+        format
+            .codec()
+            .attached(stego)
+            .iter()
+            .any(|blob| !blob.is_empty())
+    });
+    Ok(if attached {
+        Probe::Attached
+    } else {
+        Probe::NoSign
+    })
+}
+
 /// What a cover image is and how much it can hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoverInfo {

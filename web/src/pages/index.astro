@@ -18,7 +18,7 @@ const frontends = [
   {
     name: "katydid-gui",
     badge: "desktop",
-    body: "A window with tabs to hide, reveal and remove, a live preview of the image and a meter for how much of its capacity the note will use. It follows the system's light or dark appearance, and on macOS uses a unified title bar and the system window material.",
+    body: "A window with tabs to hide, reveal and remove, a live preview of the image and a meter for how much of its capacity the note will use. Drop an image on it to load it everywhere, and the Reveal tab says what the image gives away before you type a password. It follows the system's light or dark appearance, and on macOS uses a unified title bar and the system window material.",
   },
 ];
 
@@ -317,11 +317,11 @@ const ciphers = [
         }
       </div>
       <pre class="snippet mono" style="margin-top: 1.2rem;"><code>$ katydid hide photo.png --text '&#123;"to":"oak","at":12&#125;' --cipher none
-Hidden in photo.webp
+Hidden in photo-copy.png
 Used 37 of 405000 bytes (Lossless (pixel LSB), None (unencrypted))
 Note: JSON (application/json), 20 bytes, stored uncompressed
 
-$ katydid reveal photo.webp --out kept.json
+$ katydid reveal photo-copy.png --out kept.json
 Found a note: Lossless (pixel LSB), 1 bit(s) per sample, None (unencrypted)
 JSON (application/json), stored uncompressed
 Saved 20 bytes to kept.json</code></pre>
@@ -357,7 +357,7 @@ Saved 20 bytes to kept.json</code></pre>
         }
       </div>
       <pre class="snippet mono" style="margin-top: 1.2rem;"><code>$ katydid hide photo.png --file prose.txt
-Hidden in photo.webp
+Hidden in photo-copy.png
 Used 127 of 405000 bytes (Lossless (pixel LSB), AES-256-GCM (standard))
 Note: plain text (text/plain), 530 bytes, 45 after Brotli (91% smaller)</code></pre>
       <p class="fine">
@@ -602,7 +602,7 @@ Note: plain text (text/plain), 530 bytes, 45 after Brotli (91% smaller)</code></
 
 # hide a note (prompts for a password), then read it back
 target/release/katydid hide photo.png --text "meet at noon"
-target/release/katydid reveal photo.webp
+target/release/katydid reveal photo-copy.png
 
 # a lossy AVIF that still carries a file
 target/release/katydid hide photo.jpg --file plans.pdf --out out.avif

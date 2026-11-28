@@ -124,12 +124,12 @@ fn hide_then_reveal_a_text_note_entirely_by_keyboard() {
 
     let (tone, line) = headline(&app);
     assert_eq!(tone, Tone::Good, "{line}");
-    assert!(line.contains("cover.webp"), "{line}");
+    assert!(line.contains("cover-copy.png"), "{line}");
     // The image itself, opened independently: a real WebP of the cover's
     // size, showing the cover with each sample within one.
     let image = decode_as(
-        &dir.path().join("cover.webp"),
-        ImageFormat::WebP,
+        &dir.path().join("cover-copy.png"),
+        ImageFormat::Png,
         COVER_SIZE,
     );
     let difference = max_difference(&pixels(COVER_SIZE.0, COVER_SIZE.1), &image);
@@ -145,7 +145,11 @@ fn hide_then_reveal_a_text_note_entirely_by_keyboard() {
 
     press(&mut app, KeyCode::F(2));
     assert_eq!(app.tab(), Tab::Reveal);
-    fill(&mut app, FieldId::Image, &path(dir.path(), "cover.webp"));
+    fill(
+        &mut app,
+        FieldId::Image,
+        &path(dir.path(), "cover-copy.png"),
+    );
     fill(&mut app, FieldId::Password, "hunter2");
     run(&mut app);
 
@@ -317,10 +321,10 @@ fn mistakes_are_explained_in_the_result_panel() {
     );
 
     fill(&mut app, FieldId::Password, "pw");
-    fill(&mut app, FieldId::Output, &path(dir.path(), "out.png"));
+    fill(&mut app, FieldId::Output, &path(dir.path(), "out.avif"));
     run(&mut app);
     assert!(
-        headline(&app).1.contains("must end in .webp"),
+        headline(&app).1.contains("must end in .png"),
         "{:?}",
         headline(&app)
     );
@@ -353,7 +357,11 @@ fn a_wrong_password_finds_nothing() {
     assert_eq!(headline(&app).0, Tone::Good);
 
     press(&mut app, KeyCode::F(2));
-    fill(&mut app, FieldId::Image, &path(dir.path(), "cover.webp"));
+    fill(
+        &mut app,
+        FieldId::Image,
+        &path(dir.path(), "cover-copy.png"),
+    );
     fill(&mut app, FieldId::Password, "wrong");
     run(&mut app);
     assert_eq!(headline(&app).0, Tone::Bad);
@@ -463,7 +471,11 @@ fn compression_is_a_choice_and_its_effect_is_reported() {
     );
 
     press(&mut app, KeyCode::F(2));
-    fill(&mut app, FieldId::Image, &path(dir.path(), "cover.webp"));
+    fill(
+        &mut app,
+        FieldId::Image,
+        &path(dir.path(), "cover-copy.png"),
+    );
     run(&mut app);
     assert!(
         screen(&app).contains("compressed with Brotli"),
@@ -498,7 +510,11 @@ fn the_note_type_is_detected_or_stated_and_shown_on_reveal() {
     );
 
     press(&mut app, KeyCode::F(2));
-    fill(&mut app, FieldId::Image, &path(dir.path(), "cover.webp"));
+    fill(
+        &mut app,
+        FieldId::Image,
+        &path(dir.path(), "cover-copy.png"),
+    );
     run(&mut app);
     assert!(
         screen(&app).contains("JSON (application/json), stored uncompressed"),
@@ -553,7 +569,11 @@ fn a_note_is_removed_to_a_copy_or_over_the_original() {
         headline(&app),
         (Tone::Bad, "Choose an image to remove the note from.".into())
     );
-    fill(&mut app, FieldId::Image, &path(dir.path(), "cover.webp"));
+    fill(
+        &mut app,
+        FieldId::Image,
+        &path(dir.path(), "cover-copy.png"),
+    );
     fill(&mut app, FieldId::Password, "wrong");
     run(&mut app);
     assert!(
@@ -561,7 +581,7 @@ fn a_note_is_removed_to_a_copy_or_over_the_original() {
         "{:?}",
         headline(&app)
     );
-    assert!(!dir.path().join("cover-clean.webp").exists());
+    assert!(!dir.path().join("cover-copy-clean.png").exists());
 
     fill(&mut app, FieldId::Password, "pw");
     run(&mut app);
@@ -574,8 +594,8 @@ fn a_note_is_removed_to_a_copy_or_over_the_original() {
     );
     // A real image of the cover's picture, with the original left as it was.
     let clean = decode_as(
-        &dir.path().join("cover-clean.webp"),
-        ImageFormat::WebP,
+        &dir.path().join("cover-copy-clean.png"),
+        ImageFormat::Png,
         COVER_SIZE,
     );
     assert!(max_difference(&pixels(COVER_SIZE.0, COVER_SIZE.1), &clean) <= 1);
@@ -592,7 +612,7 @@ fn a_note_is_removed_to_a_copy_or_over_the_original() {
 
     // Neither image gives the note up now.
     press(&mut app, KeyCode::F(2));
-    for name in ["cover.webp", "cover-clean.webp"] {
+    for name in ["cover-copy.png", "cover-copy-clean.png"] {
         fill(&mut app, FieldId::Image, &path(dir.path(), name));
         fill(&mut app, FieldId::Password, "pw");
         run(&mut app);
@@ -602,6 +622,27 @@ fn a_note_is_removed_to_a_copy_or_over_the_original() {
             headline(&app)
         );
     }
+}
+
+#[test]
+fn the_format_follows_the_cover_until_it_is_changed() {
+    let mut app = App::new();
+    assert_eq!(app.value(FieldId::Format), "WebP");
+    fill(&mut app, FieldId::Cover, "pics/photo.png");
+    assert_eq!(app.value(FieldId::Format), "PNG");
+    fill(&mut app, FieldId::Cover, "pics/photo.jpg");
+    assert_eq!(app.value(FieldId::Format), "JPEG");
+    assert_eq!(
+        app.value(FieldId::Mode),
+        katydid_core::Mode::Robust.label(),
+        "JPEG has no lossless mode"
+    );
+    fill(&mut app, FieldId::Cover, "pics/photo.gif");
+    assert_eq!(app.value(FieldId::Format), "WebP", "not a format it writes");
+    // Chosen by hand, it stays.
+    choose(&mut app, FieldId::Format, "AVIF");
+    fill(&mut app, FieldId::Cover, "pics/photo.png");
+    assert_eq!(app.value(FieldId::Format), "AVIF");
 }
 
 #[test]

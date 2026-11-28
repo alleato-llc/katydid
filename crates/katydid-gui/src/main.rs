@@ -93,6 +93,17 @@ fn subscription(app: &App) -> Subscription<Message> {
         // Follow the OS between light and dark while the window is open.
         iced::system::theme_changes().map(appearance),
         iced::window::open_events().map(Message::WindowOpened),
+        // Files dragged onto the window, anywhere on it.
+        iced::event::listen_with(|event, _status, _window| match event {
+            iced::Event::Window(iced::window::Event::FileHovered(_)) => Some(Message::FileHovered),
+            iced::Event::Window(iced::window::Event::FilesHoveredLeft) => {
+                Some(Message::FileHoverEnded)
+            }
+            iced::Event::Window(iced::window::Event::FileDropped(path)) => {
+                Some(Message::FileDropped(path))
+            }
+            _ => None,
+        }),
     ];
     if app.shot.is_some() {
         all.push(shot::subscription());

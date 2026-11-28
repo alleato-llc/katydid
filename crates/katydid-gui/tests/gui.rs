@@ -157,7 +157,7 @@ fn a_whole_session_hide_then_reveal_then_copy() {
     );
     assert_eq!(
         s.app.output,
-        s.path("cover.webp").display().to_string(),
+        s.path("cover-copy.png").display().to_string(),
         "the output is suggested"
     );
 
@@ -167,12 +167,12 @@ fn a_whole_session_hide_then_reveal_then_copy() {
     s.hide_ok();
     assert!(s.app.working.is_none());
     let (_, lines) = s.hide_lines();
-    assert!(lines[0].contains("cover.webp"), "{lines:?}");
+    assert!(lines[0].contains("cover-copy.png"), "{lines:?}");
     // The image itself, opened independently of katydid: a real WebP of the
     // cover's size, showing the cover with each sample within one.
     let image = katydid_fixtures::decode_as(
-        &s.path("cover.webp"),
-        katydid_fixtures::ImageFormat::WebP,
+        &s.path("cover-copy.png"),
+        katydid_fixtures::ImageFormat::Png,
         katydid_fixtures::COVER_SIZE,
     );
     let cover = katydid_fixtures::pixels(
@@ -186,11 +186,11 @@ fn a_whole_session_hide_then_reveal_then_copy() {
     );
 
     s.send(Message::Tab(Tab::Reveal));
-    s.dialogs.answer(s.path("cover.webp"));
+    s.dialogs.answer(s.path("cover-copy.png"));
     s.send(Message::BrowseImage);
     assert_eq!(
         s.app.image_preview.as_ref().unwrap().info.source_format,
-        "WebP"
+        "PNG"
     );
     s.app.reveal_password.push_str("hunter2");
     s.send(Message::Reveal);
@@ -230,7 +230,9 @@ fn the_default_argon2id_cost_works_end_to_end() {
     s.type_note("standard cost");
     s.app.hide_password.push_str("pw");
     s.hide_ok();
-    s.send(Message::Image(s.path("cover.webp").display().to_string()));
+    s.send(Message::Image(
+        s.path("cover-copy.png").display().to_string(),
+    ));
     s.app.reveal_password.push_str("pw");
     s.send(Message::Reveal);
     assert_eq!(
@@ -322,12 +324,12 @@ fn an_incomplete_form_says_what_is_missing() {
     s.type_note("x");
     expect(&mut s, "needs a password");
     s.app.hide_password.push_str("pw");
-    s.send(Message::Output(s.path("out.png").display().to_string()));
-    expect(&mut s, "must end in .webp");
+    s.send(Message::Output(s.path("out.avif").display().to_string()));
+    expect(&mut s, "must end in .png");
     s.send(Message::Output(String::new()));
     assert_eq!(
         s.app.output,
-        s.path("cover.webp").display().to_string(),
+        s.path("cover-copy.png").display().to_string(),
         "clearing the output restores the suggestion"
     );
     s.send(Message::Cover(s.path("missing.png").display().to_string()));
@@ -418,11 +420,13 @@ fn an_existing_file_is_only_replaced_when_the_user_said_so() {
     assert!(lines[0].contains("already exists"), "{lines:?}");
 
     // Confirming the same path in the Save dialog is consent...
-    s.dialogs.answer(s.path("cover.webp"));
+    s.dialogs.answer(s.path("cover-copy.png"));
     s.send(Message::BrowseOutput);
     s.hide_ok();
     // ...but only for that path: retyping it withdraws the confirmation.
-    s.send(Message::Output(s.path("cover.webp").display().to_string()));
+    s.send(Message::Output(
+        s.path("cover-copy.png").display().to_string(),
+    ));
     s.send(Message::Hide);
     assert_eq!(s.hide_lines().0, Tone::Bad);
     // The switch is the standing form of the same consent.
@@ -430,7 +434,7 @@ fn an_existing_file_is_only_replaced_when_the_user_said_so() {
     s.hide_ok();
 
     // Never the cover itself.
-    std::fs::copy(s.path("cover.webp"), s.path("again.webp")).unwrap();
+    std::fs::copy(s.path("cover-copy.png"), s.path("again.webp")).unwrap();
     s.send(Message::Cover(s.path("again.webp").display().to_string()));
     s.send(Message::Output(s.path("again.webp").display().to_string()));
     s.send(Message::Hide);
@@ -459,6 +463,8 @@ fn the_capacity_estimate_tracks_the_form() {
     assert_eq!(s.app.bits, 2, "clamped");
     s.send(Message::Bits(0));
     assert_eq!(s.app.bits, 1, "clamped");
+    // The lossy mode needs a format that has one; PNG, the cover's, does not.
+    s.send(Message::Format(Format::WebP));
     s.send(Message::Mode(Mode::Robust));
     let weak = s.app.capacity().unwrap();
     s.send(Message::Strength(3));
@@ -561,7 +567,9 @@ fn the_estimate_uses_the_compressed_size_and_follows_the_algorithm() {
     // And the reveal side says what it found.
     s.send(Message::Replace);
     s.hide_ok();
-    s.send(Message::Image(s.path("cover.webp").display().to_string()));
+    s.send(Message::Image(
+        s.path("cover-copy.png").display().to_string(),
+    ));
     s.send(Message::Reveal);
     assert!(
         s.reveal_lines()
@@ -583,7 +591,9 @@ fn a_hidden_file_is_revealed_and_saved_through_the_dialog() {
     s.app.hide_password.push_str("pw");
     s.hide_ok();
 
-    s.send(Message::Image(s.path("cover.webp").display().to_string()));
+    s.send(Message::Image(
+        s.path("cover-copy.png").display().to_string(),
+    ));
     s.app.reveal_password.push_str("pw");
     s.send(Message::Reveal);
     let (_, lines) = s.reveal_lines();
@@ -616,7 +626,9 @@ fn a_wrong_password_finds_nothing_and_results_do_not_outlive_their_image() {
     s.app.hide_password.push_str("right");
     s.hide_ok();
 
-    s.send(Message::Image(s.path("cover.webp").display().to_string()));
+    s.send(Message::Image(
+        s.path("cover-copy.png").display().to_string(),
+    ));
     s.app.reveal_password.push_str("wrong");
     s.send(Message::Reveal);
     assert!(s.app.revealed.is_none());
@@ -824,7 +836,9 @@ fn the_note_type_is_shown_before_hiding_and_after_revealing() {
         "{lines:?}"
     );
 
-    s.send(Message::Image(s.path("cover.webp").display().to_string()));
+    s.send(Message::Image(
+        s.path("cover-copy.png").display().to_string(),
+    ));
     s.send(Message::Reveal);
     assert_eq!(
         s.app.revealed.as_ref().unwrap().media_type.mime(),
@@ -857,7 +871,7 @@ fn a_note_is_removed_to_a_copy_or_over_the_original() {
     s.type_note("to be removed");
     s.app.hide_password.push_str("pw");
     s.hide_ok();
-    let stego = s.path("cover.webp");
+    let stego = s.path("cover-copy.png");
     let original = std::fs::read(&stego).unwrap();
     let remove_lines = |s: &Session| {
         let f = s.app.remove_feedback.as_ref().expect("remove feedback");
@@ -886,7 +900,7 @@ fn a_note_is_removed_to_a_copy_or_over_the_original() {
     s.send(Message::Remove);
     assert_eq!(remove_lines(&s).0, Tone::Bad);
     assert_eq!(std::fs::read(&stego).unwrap(), original);
-    assert!(!s.path("cover-clean.webp").exists());
+    assert!(!s.path("cover-copy-clean.png").exists());
 
     // A copy, under the default name: the original keeps its note.
     s.app.remove_password.clear();
@@ -901,8 +915,8 @@ fn a_note_is_removed_to_a_copy_or_over_the_original() {
     assert_eq!(lines[1], "It was hidden in: Lossless (pixel LSB)");
     assert_eq!(std::fs::read(&stego).unwrap(), original);
     let clean = katydid_fixtures::decode_as(
-        &s.path("cover-clean.webp"),
-        katydid_fixtures::ImageFormat::WebP,
+        &s.path("cover-copy-clean.png"),
+        katydid_fixtures::ImageFormat::Png,
         katydid_fixtures::COVER_SIZE,
     );
     let cover = katydid_fixtures::pixels(
@@ -919,7 +933,7 @@ fn a_note_is_removed_to_a_copy_or_over_the_original() {
         "{:?}",
         remove_lines(&s)
     );
-    s.dialogs.answer(s.path("cover-clean.webp"));
+    s.dialogs.answer(s.path("cover-copy-clean.png"));
     s.send(Message::BrowseRemoveOutput);
     s.send(Message::Remove);
     assert_eq!(remove_lines(&s).0, Tone::Good);
@@ -973,6 +987,166 @@ fn the_remove_tab_is_reachable_and_its_form_follows_the_destination() {
     assert!(shows(&s, "Choose an image to remove the note from."));
     click(&mut s, "As a new image");
     assert!(!s.app.remove_in_place && shows(&s, "Save as"));
+}
+
+#[test]
+fn a_dropped_image_is_ready_on_all_three_tabs() {
+    let mut s = Session::new();
+    // Make an image worth dropping: one with a note in it.
+    s.pick_cover();
+    s.type_note("dropped in");
+    s.app.hide_password.push_str("pw");
+    s.hide_ok();
+    let stego = s.path("cover-copy.png");
+
+    let mut s2 = Session::new();
+    assert!(shows(
+        &s2,
+        "Choose a cover image, or drop one on the window"
+    ));
+    // While a file is over the window the status bar says what a drop does.
+    s2.send(Message::FileHovered);
+    assert!(s2.app.drop_hover && shows(&s2, "Drop the image to use it on every tab"));
+    s2.send(Message::FileHoverEnded);
+    assert!(!s2.app.drop_hover && shows(&s2, "Ready"));
+
+    s2.send(Message::FileHovered);
+    s2.send(Message::FileDropped(stego.clone()));
+    assert!(!s2.app.drop_hover);
+    let dropped = stego.display().to_string();
+    assert_eq!(s2.app.cover, dropped);
+    assert_eq!(s2.app.image, dropped);
+    assert_eq!(s2.app.remove_image, dropped);
+    // Decoded once per tab, and shown on each.
+    assert!(s2.app.cover_preview.is_some());
+    assert!(s2.app.image_preview.is_some());
+    assert!(s2.app.remove_preview.is_some());
+    assert!(s2.app.working.is_none());
+
+    // It is usable as it lies: reveal it, hide in it again, remove from it.
+    s2.send(Message::Tab(Tab::Reveal));
+    s2.app.reveal_password.push_str("pw");
+    s2.send(Message::Reveal);
+    assert_eq!(
+        s2.app.revealed.as_ref().unwrap().note.as_text(),
+        Some("dropped in")
+    );
+
+    s2.send(Message::Tab(Tab::Hide));
+    s2.type_note("a second note");
+    s2.app.hide_password.push_str("pw");
+    s2.hide_ok();
+    assert_ne!(s2.app.output, dropped, "the cover is never the output");
+
+    s2.send(Message::Tab(Tab::Remove));
+    s2.app.remove_password.push_str("pw");
+    s2.send(Message::RemoveInPlace(true));
+    s2.send(Message::Remove);
+    assert_eq!(s2.app.remove_feedback.as_ref().unwrap().tone, Tone::Good);
+
+    // A second drop replaces the first, and clears what belonged to it.
+    s2.send(Message::FileDropped(s.path("cover.png")));
+    assert_eq!(s2.app.image, s.path("cover.png").display().to_string());
+    assert!(s2.app.revealed.is_none() && s2.app.remove_feedback.is_none());
+
+    // Something that is not an image is refused on the spot, not later.
+    let text = s.path("notes.txt");
+    std::fs::write(&text, "not a picture").unwrap();
+    s2.send(Message::FileDropped(text));
+    assert!(s2.app.cover_preview.is_none() && s2.app.image_preview.is_none());
+    assert_eq!(
+        s2.app.hide_feedback.as_ref().map(|f| f.tone),
+        Some(Tone::Bad)
+    );
+    // A folder is ignored without complaint.
+    s2.send(Message::FileDropped(s.path("")));
+    assert!(s2.app.cover_preview.is_none());
+}
+
+#[test]
+fn the_reveal_tab_says_what_an_image_gives_away_before_any_password() {
+    use katydid_core::Probe;
+    let mut s = Session::new();
+    let probe = |s: &Session| s.app.image_preview.as_ref().and_then(|p| p.probe);
+
+    // A clean image: nothing shows, and the text does not overclaim.
+    s.send(Message::Tab(Tab::Reveal));
+    s.send(Message::Image(s.path("cover.png").display().to_string()));
+    assert_eq!(probe(&s), Some(Probe::NoSign));
+    assert!(shows(&s, "Nothing shows"));
+    assert!(shows(&s, "No sign of a note without a password. One hidden in the pixels only shows itself to the right password."));
+
+    // A note in the container under a password: something is there.
+    s.send(Message::Tab(Tab::Hide));
+    s.pick_cover();
+    s.type_note("in the container");
+    s.app.hide_password.push_str("pw");
+    s.send(Message::Mode(Mode::Meta));
+    s.hide_ok();
+    let locked = s.app.output.clone();
+    s.send(Message::Tab(Tab::Reveal));
+    s.send(Message::Image(locked));
+    assert_eq!(probe(&s), Some(Probe::Attached));
+    assert!(shows(&s, "Something is here"));
+    // Revealing it replaces the hint with what was found.
+    s.app.reveal_password.push_str("pw");
+    s.send(Message::Reveal);
+    assert!(s.app.revealed.is_some());
+    assert!(!shows(&s, "Something is here"));
+
+    // A note hidden with no password: it says so, and Reveal reads it.
+    s.send(Message::Tab(Tab::Hide));
+    s.send(Message::Cipher(Cipher::None));
+    s.app.hide_password.clear();
+    s.send(Message::Mode(Mode::Lsb));
+    s.send(Message::Replace);
+    s.hide_ok();
+    let open = s.app.output.clone();
+    s.send(Message::Tab(Tab::Reveal));
+    s.send(Message::Image(open));
+    assert_eq!(probe(&s), Some(Probe::OpenNote(Mode::Lsb)));
+    assert!(shows(&s, "A note is here"));
+    s.app.reveal_password.clear();
+    s.send(Message::Reveal);
+    assert_eq!(
+        s.app.revealed.as_ref().unwrap().note.as_text(),
+        Some("in the container")
+    );
+
+    // The other tabs do not probe: only Reveal asks the question.
+    assert!(s
+        .app
+        .cover_preview
+        .as_ref()
+        .is_some_and(|p| p.probe.is_none()));
+}
+
+#[test]
+fn the_output_format_follows_the_cover_until_the_user_chooses() {
+    let mut s = Session::new();
+    assert_eq!(s.app.format, Format::WebP, "nothing chosen yet");
+    // A PNG cover: PNG out, under a name that is not the cover's.
+    s.pick_cover();
+    assert_eq!((s.app.format, s.app.mode), (Format::Png, Mode::Lsb));
+    assert_eq!(s.app.output, s.path("cover-copy.png").display().to_string());
+    // A JPEG cover: JPEG out, and the mode moves to one JPEG has.
+    s.send(Message::Cover("pics/photo.jpg".into()));
+    assert_eq!((s.app.format, s.app.mode), (Format::Jpeg, Mode::Robust));
+    assert_eq!(s.app.output, "pics/photo-copy.jpg");
+    // A cover katydid cannot write as: the default format.
+    s.send(Message::Cover("pics/photo.gif".into()));
+    assert_eq!(s.app.format, Format::WebP);
+    assert_eq!(s.app.output, "pics/photo.webp");
+
+    // Once the user picks a format, it stays picked whatever is opened.
+    s.send(Message::Format(Format::Avif));
+    s.send(Message::Cover("pics/other.png".into()));
+    assert_eq!(s.app.format, Format::Avif);
+    assert_eq!(s.app.output, "pics/other.avif");
+    // And a dropped image follows the same rule.
+    let mut fresh = Session::new();
+    fresh.send(Message::FileDropped(fresh.path("cover.png")));
+    assert_eq!(fresh.app.format, Format::Png);
 }
 
 #[test]
@@ -1044,7 +1218,7 @@ fn the_window_shows_the_form_and_its_buttons_work() {
         "katydid",
         "Cover image",
         "Note",
-        "Format",
+        "Output format",
         "Mode",
         "Cipher",
         "Argon2id cost",
@@ -1062,7 +1236,7 @@ fn the_window_shows_the_form_and_its_buttons_work() {
     click(&mut s, "Hide note");
     assert!(shows(&s, "Choose a cover image."));
 
-    pick(&mut s, "Format", 1);
+    pick(&mut s, "Output format", 1);
     assert_eq!((s.app.format, s.app.mode), (Format::Avif, Mode::Robust));
     assert!(shows(&s, "Quality") && shows(&s, "Strength") && !shows(&s, "Bits per sample"));
     click(&mut s, "+");
@@ -1106,7 +1280,7 @@ fn browse_buttons_open_dialogs_and_a_session_runs_through_real_clicks() {
     ));
 
     click(&mut s, "Reveal");
-    s.dialogs.answer(s.path("cover.webp"));
+    s.dialogs.answer(s.path("cover-copy.png"));
     click(&mut s, "Browse\u{2026}");
     s.app.reveal_password.push_str("pw");
     click(&mut s, "Reveal note");
@@ -1153,7 +1327,9 @@ fn every_theme_and_state_builds_and_renders() {
     s.type_note("render me");
     s.app.hide_password.push_str("pw");
     s.hide_ok();
-    s.send(Message::Image(s.path("cover.webp").display().to_string()));
+    s.send(Message::Image(
+        s.path("cover-copy.png").display().to_string(),
+    ));
     s.app.reveal_password.push_str("pw");
     s.send(Message::Reveal);
     for (name, palette, _) in rime::theme::builtin_themes() {
@@ -1325,7 +1501,7 @@ fn typing_into_a_path_field_edits_it_key_by_key() {
     type_into(&mut s, "Cover image", "/d.png");
     assert_eq!(s.app.cover, "abc/d.png", "typing appends at the caret");
     // The output is suggested from what was typed.
-    assert_eq!(s.app.output, "abc/d.webp");
+    assert_eq!(s.app.output, "abc/d-copy.png");
     type_into(&mut s, "Save as", "x");
     assert!(s.app.output.ends_with('x'), "{}", s.app.output);
 }
@@ -1373,7 +1549,7 @@ fn every_dropdown_opens_and_selects_by_clicking() {
     assert_eq!(s.app.mode, Mode::Robust);
     pick(&mut s, "Mode", 2);
     assert_eq!(s.app.mode, Mode::Meta);
-    pick(&mut s, "Format", 1);
+    pick(&mut s, "Output format", 1);
     pick(&mut s, "Mode", 0);
     assert_eq!(
         s.app.mode,
@@ -1408,7 +1584,7 @@ fn a_whole_session_by_typing_clicking_and_picking() {
     assert!(lines[2].contains("Brotli"), "{lines:?}");
 
     click(&mut s, "Reveal");
-    let image = s.path("cover.webp").display().to_string();
+    let image = s.path("cover-copy.png").display().to_string();
     type_into(&mut s, "Image", &image);
     assert!(s.app.image_preview.is_some());
     // The reveal form has its own password field, under a longer label.

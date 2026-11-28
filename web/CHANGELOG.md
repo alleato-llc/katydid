@@ -19,6 +19,9 @@ are in [web/CLAUDE.md](CLAUDE.md). Format:
 
 ### Changed
 
+- Examples follow the new default: a PNG cover writes `photo-copy.png`. The
+  desktop card mentions drag and drop and the Reveal tab's hint.
+
 - JPEG XL joins the page as the sixth format: the title, hero, modes table
   and fine print, with the condition that writing it needs libjxl at run
   time.
