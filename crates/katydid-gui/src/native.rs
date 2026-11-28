@@ -27,6 +27,7 @@ pub fn window_settings(size: iced::Size, plain: bool) -> window::Settings {
     #[allow(unused_mut)]
     let mut settings = window::Settings {
         size,
+        icon: crate::icon::window_icon(),
         ..window::Settings::default()
     };
     #[cfg(target_os = "macos")]
@@ -116,6 +117,36 @@ fn send_material_behind(window: &dyn window::Window) {
         }
     }
 }
+
+/// Show the app's icon in the Dock. A bare executable has no bundle for the
+/// Dock to take an icon from, so it shows a generic one until told
+/// otherwise. Call on the main thread once the app is running; anywhere
+/// else it does nothing.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn set_dock_icon() {
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(png) = crate::icon::png(512) else {
+        return;
+    };
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&png)) else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(main_thread);
+    // SAFETY: the binding is unsafe only because AppKit may not accept nil
+    // for the icon, and this passes an image that was just created.
+    unsafe { app.setApplicationIconImage(Some(&image)) };
+}
+
+/// No Dock off macOS.
+#[cfg(not(target_os = "macos"))]
+pub fn set_dock_icon() {}
 
 /// No material off macOS.
 #[cfg(not(target_os = "macos"))]

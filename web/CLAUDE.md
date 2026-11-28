@@ -27,6 +27,13 @@ structure and class names) so the three stay consistent.
   `.fine` rules are particular to this site.
 - `src/pages/index.astro` is the page. Its content is data at the top of the
   file (frontends, modes, ciphers) rendered by the markup below.
+- `public/favicon.svg` is also the desktop app's icon: the GUI embeds it
+  (`crates/katydid-gui/src/icon.rs`) and the header shows it beside the
+  wordmark. Keep it a plain SVG that resvg can draw (no CSS, no scripts, no
+  external references); `cargo test -p katydid-gui --test icon` checks it.
+  `public/apple-touch-icon.png` is its one raster copy, for iOS home
+  screens: `../scripts/icon.sh` renders it, and the same test fails while
+  it is out of step with the SVG.
 - `public/screenshots/` holds the four app captures, written by
   `../scripts/screenshots.sh`. Each screen has a light and a dark file; CSS
   shows the one matching the page theme (`.shot-light` / `.shot-dark`). The

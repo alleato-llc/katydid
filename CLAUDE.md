@@ -40,13 +40,17 @@ code is arranged and what must stay true.
   the terminal loop.
 - `crates/katydid-gui`: `App::step` is a pure transition returning `Effect`s;
   `main.rs` turns effects into iced tasks. `native.rs` holds the macOS
-  window chrome and background material (no-ops elsewhere), including the
-  crate's one `unsafe` function: it orders the material's layer behind the
-  content, without which the window shows the material and nothing else. Built on `rime`;
+  window chrome, background material and Dock icon (no-ops elsewhere),
+  including the crate's two `unsafe` functions: one orders the material's
+  layer behind the content, without which the window shows the material and
+  nothing else; the other hands AppKit the Dock icon.
+  `icon.rs` draws the app icon from `web/public/favicon.svg`, embedded so the
+  site and the app share one file: change the icon there, then run
+  `scripts/icon.sh` for the one PNG copy (a test fails until you do). Built on `rime`;
   read `../rime/ICED.md` before writing iced code.
 - `crates/katydid-jxl`: the libjxl encoder, loaded with `dlopen` when a
   JPEG XL has to be written. It holds the workspace's only `unsafe` besides
-  one function in the GUI's `native.rs` (`katydid-core` forbids it), behind
+  two functions in the GUI's `native.rs` (`katydid-core` forbids it), behind
   two safe functions. A library that is missing, the wrong version, or not laid out
   as declared is an error, never a crash: keep it that way, and check the
   declarations against the real headers before widening `SUPPORTED`.
