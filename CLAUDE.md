@@ -65,6 +65,8 @@ code is arranged and what must stay true.
 - `web`: the landing page, an Astro site modeled on foxtrot's and dorado's.
   It has its own `web/CLAUDE.md`; its copy and its capacity table must stay
   in step with the README.
+  `.github/workflows/deploy-site.yml` deploys it to `katydid.alleato.dev` with
+  salpa (`salpa.yaml`) on pushes to `main` that touch it.
 
 Sibling path dependencies: `../dorado/rust/crates/dorado-engine`,
 `../foxtrot/rust`, `../rime/rime`. System library: `dav1d`. Optional at run

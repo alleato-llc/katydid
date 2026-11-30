@@ -1,0 +1,10 @@
+# Site deploy config for salpa (github.com/alleato-llc/salpa), run from the repo
+# root by .github/workflows/deploy-site.yml. Katydid publishes no binaries yet, so
+# there is no release lifecycle here, only the landing page: this file is
+# deploy-only.
+product: Katydid
+
+deploy:
+  source: web # npm build; sync web/dist
+  bucket: katydid.alleato.dev # the site host
+  invalidate: true # bust the CDN cache after deploy
