@@ -13,6 +13,7 @@ use katydid_core::{Cipher, Compression, Format, Mode};
 use katydid_fixtures::{encode, ImageFormat, Rgba, RgbaImage, TempDir};
 use katydid_gui::app::{CostChoice, Job, NoteInput, Tone};
 use katydid_gui::{view, App, Dialogs, Effect, Message, Tab};
+use rime::testing::Harness;
 
 /// A dialog that was shown: its title and, for Save, the suggested path.
 type Asked = (String, Option<PathBuf>);
@@ -814,17 +815,14 @@ fn the_unified_title_bar_header_still_works_as_a_header() {
     // taking their own clicks rather than starting a drag.
     let mut s = Session::new();
     s.app.unified_title_bar = true;
-    click(&mut s, "Reveal");
+    s.click("Reveal");
     assert_eq!(s.app.tab, Tab::Reveal);
     s.app.unified_title_bar = false;
-    click(&mut s, "Hide");
+    s.click("Hide");
     assert_eq!(s.app.tab, Tab::Hide);
     for unified in [true, false] {
         s.app.unified_title_bar = unified;
-        assert!(
-            shows(&s, "katydid") && shows(&s, "Reveal"),
-            "unified={unified}"
-        );
+        assert!(s.shows("katydid") && s.shows("Reveal"), "unified={unified}");
     }
 }
 
@@ -837,13 +835,13 @@ fn the_note_type_is_shown_before_hiding_and_after_revealing() {
 
     s.type_note("meet at noon");
     assert_eq!(s.app.detected_type().unwrap().mime(), "text/plain");
-    assert!(shows(&s, "Detected: plain text"));
+    assert!(s.shows("Detected: plain text"));
 
     // It follows the text as it changes.
     s.send(Message::NoteEdit(text_editor::Action::SelectAll));
     s.type_note(r#"{"to":"oak","at":12}"#);
     assert_eq!(s.app.detected_type().unwrap().mime(), "application/json");
-    assert!(shows(&s, "Detected: JSON"));
+    assert!(s.shows("Detected: JSON"));
 
     s.hide_ok();
     let (_, lines) = s.hide_lines();
@@ -877,7 +875,7 @@ fn the_note_type_is_shown_before_hiding_and_after_revealing() {
     s.send(Message::NoteInput(NoteInput::File));
     s.send(Message::NoteFile(s.path("cover.png").display().to_string()));
     assert_eq!(s.app.detected_type().unwrap().mime(), "image/png");
-    assert!(shows(&s, "Detected: PNG image"));
+    assert!(s.shows("Detected: PNG image"));
 }
 
 #[test]
@@ -976,7 +974,7 @@ fn a_note_is_removed_to_a_copy_or_over_the_original() {
 #[test]
 fn the_remove_tab_is_reachable_and_its_form_follows_the_destination() {
     let mut s = Session::new();
-    click(&mut s, "Remove");
+    s.click("Remove");
     assert_eq!(s.app.tab, Tab::Remove);
     for label in [
         "Image",
@@ -986,23 +984,22 @@ fn the_remove_tab_is_reachable_and_its_form_follows_the_destination() {
         "Save as",
         "Remove note",
     ] {
-        assert!(shows(&s, label), "missing {label:?}");
+        assert!(s.shows(label), "missing {label:?}");
     }
-    click(&mut s, "Over the original");
+    s.click("Over the original");
     assert!(s.app.remove_in_place);
     assert!(
-        !shows(&s, "Save as") && !shows(&s, "Replace existing file"),
+        !s.shows("Save as") && !s.shows("Replace existing file"),
         "no copy, so no copy fields"
     );
-    assert!(shows(
-        &s,
+    assert!(s.shows(
         "The original file is replaced. It is written whole or not at all, but there is no undo."
     ));
     // The real button, with nothing filled in, gives the real complaint.
-    click(&mut s, "Remove note");
-    assert!(shows(&s, "Choose an image to remove the note from."));
-    click(&mut s, "As a new image");
-    assert!(!s.app.remove_in_place && shows(&s, "Save as"));
+    s.click("Remove note");
+    assert!(s.shows("Choose an image to remove the note from."));
+    s.click("As a new image");
+    assert!(!s.app.remove_in_place && s.shows("Save as"));
 }
 
 #[test]
@@ -1016,15 +1013,12 @@ fn a_dropped_image_is_ready_on_all_three_tabs() {
     let stego = s.path("cover-copy.png");
 
     let mut s2 = Session::new();
-    assert!(shows(
-        &s2,
-        "Choose a cover image, or drop one on the window"
-    ));
+    assert!(s2.shows("Choose a cover image, or drop one on the window"));
     // While a file is over the window the status bar says what a drop does.
     s2.send(Message::FileHovered);
-    assert!(s2.app.drop_hover && shows(&s2, "Drop the image to use it on every tab"));
+    assert!(s2.app.drop_hover && s2.shows("Drop the image to use it on every tab"));
     s2.send(Message::FileHoverEnded);
-    assert!(!s2.app.drop_hover && shows(&s2, "Ready"));
+    assert!(!s2.app.drop_hover && s2.shows("Ready"));
 
     s2.send(Message::FileHovered);
     s2.send(Message::FileDropped(stego.clone()));
@@ -1089,8 +1083,8 @@ fn the_reveal_tab_says_what_an_image_gives_away_before_any_password() {
     s.send(Message::Tab(Tab::Reveal));
     s.send(Message::Image(s.path("cover.png").display().to_string()));
     assert_eq!(probe(&s), Some(Probe::NoSign));
-    assert!(shows(&s, "Nothing shows"));
-    assert!(shows(&s, "No sign of a note without a password. One hidden in the pixels only shows itself to the right password."));
+    assert!(s.shows("Nothing shows"));
+    assert!(s.shows("No sign of a note without a password. One hidden in the pixels only shows itself to the right password."));
 
     // A note in the container under a password: something is there.
     s.send(Message::Tab(Tab::Hide));
@@ -1103,12 +1097,12 @@ fn the_reveal_tab_says_what_an_image_gives_away_before_any_password() {
     s.send(Message::Tab(Tab::Reveal));
     s.send(Message::Image(locked));
     assert_eq!(probe(&s), Some(Probe::Attached));
-    assert!(shows(&s, "Something is here"));
+    assert!(s.shows("Something is here"));
     // Revealing it replaces the hint with what was found.
     s.app.reveal_password.push_str("pw");
     s.send(Message::Reveal);
     assert!(s.app.revealed.is_some());
-    assert!(!shows(&s, "Something is here"));
+    assert!(!s.shows("Something is here"));
 
     // A note hidden with no password: it says so, and Reveal reads it.
     s.send(Message::Tab(Tab::Hide));
@@ -1121,7 +1115,7 @@ fn the_reveal_tab_says_what_an_image_gives_away_before_any_password() {
     s.send(Message::Tab(Tab::Reveal));
     s.send(Message::Image(open));
     assert_eq!(probe(&s), Some(Probe::OpenNote(Mode::Lsb)));
-    assert!(shows(&s, "A note is here"));
+    assert!(s.shows("A note is here"));
     s.app.reveal_password.clear();
     s.send(Message::Reveal);
     assert_eq!(
@@ -1194,37 +1188,23 @@ fn the_theme_is_remembered() {
     );
 }
 
-#[test]
-fn numbers_are_grouped() {
-    for (n, s) in [
-        (0, "0"),
-        (999, "999"),
-        (1000, "1,000"),
-        (28800, "28,800"),
-        (1234567, "1,234,567"),
-    ] {
-        assert_eq!(view::grouped(n), s);
-    }
-}
-
 // --- the real widget tree ---------------------------------------------------
 
-/// Click the widget showing `label` and apply whatever it emits.
-fn click(s: &mut Session, label: &str) {
-    let messages: Vec<Message> = {
-        let mut ui = iced_test::simulator(view::view(&s.app));
-        ui.click(label)
-            .unwrap_or_else(|e| panic!("could not click {label:?}: {e:?}"));
-        ui.into_messages().collect()
-    };
-    assert!(!messages.is_empty(), "{label:?} emitted nothing");
-    for message in messages {
-        s.send(message);
-    }
-}
+impl Harness for Session {
+    type Message = Message;
 
-fn shows(s: &Session, label: &str) -> bool {
-    iced_test::simulator(view::view(&s.app)).find(label).is_ok()
+    fn view(&self) -> iced::Element<'_, Message> {
+        view::view(&self.app)
+    }
+
+    fn send(&mut self, message: Message) {
+        Session::send(self, message);
+    }
+
+    /// Tall enough that the whole form is on screen without scrolling.
+    fn size(&self) -> iced::Size {
+        iced::Size::new(1080.0, 1500.0)
+    }
 }
 
 #[test]
@@ -1244,67 +1224,64 @@ fn the_window_shows_the_form_and_its_buttons_work() {
         "Bits per sample",
         "Ready",
     ] {
-        assert!(shows(&s, label), "missing {label:?}");
+        assert!(s.shows(label), "missing {label:?}");
     }
-    assert!(!shows(&s, "Quality") && !shows(&s, "Strength"));
+    assert!(!s.shows("Quality") && !s.shows("Strength"));
 
     // Clicking the real button with an empty form shows the real complaint.
-    click(&mut s, "Hide note");
-    assert!(shows(&s, "Choose a cover image."));
+    s.click("Hide note");
+    assert!(s.shows("Choose a cover image."));
 
-    pick(&mut s, "Output format", 1);
+    s.pick_under("Output format", 1);
     assert_eq!((s.app.format, s.app.mode), (Format::Avif, Mode::Robust));
-    assert!(shows(&s, "Quality") && shows(&s, "Strength") && !shows(&s, "Bits per sample"));
-    click(&mut s, "+");
+    assert!(s.shows("Quality") && s.shows("Strength") && !s.shows("Bits per sample"));
+    s.click("+");
     assert_eq!(s.app.strength, 2);
 
-    click(&mut s, "File");
+    s.click("File");
     assert_eq!(s.app.note_input, NoteInput::File);
 
-    click(&mut s, "Reveal");
+    s.click("Reveal");
     assert_eq!(s.app.tab, Tab::Reveal);
     for label in [
         "Image",
         "Reveal note",
         "The mode, cipher and Argon2id cost are detected from the image.",
     ] {
-        assert!(shows(&s, label), "missing {label:?}");
+        assert!(s.shows(label), "missing {label:?}");
     }
-    click(&mut s, "Reveal note");
-    assert!(shows(&s, "Choose an image to read."));
+    s.click("Reveal note");
+    assert!(s.shows("Choose an image to read."));
 }
 
 #[test]
 fn browse_buttons_open_dialogs_and_a_session_runs_through_real_clicks() {
     let mut s = Session::new();
     s.dialogs.answer(s.path("cover.png"));
-    click(&mut s, "Browse\u{2026}");
+    s.click("Browse\u{2026}");
     assert!(s.app.cover_preview.is_some());
-    assert!(shows(&s, "320 \u{00d7} 240") && shows(&s, "PNG"));
+    assert!(s.shows("320 \u{00d7} 240") && s.shows("PNG"));
     assert!(
-        shows(&s, "about 73 of 28,800 bytes"),
+        s.shows("about 73 of 28,800 bytes"),
         "the meter reads the estimate against capacity"
     );
 
     s.type_note("clicked into place");
     s.app.hide_password.push_str("pw");
-    click(&mut s, "Hide note");
+    s.click("Hide note");
     assert_eq!(s.hide_lines().0, Tone::Good, "{:?}", s.hide_lines());
-    assert!(shows(
-        &s,
-        "Used 91 of 28800 bytes (Lossless (pixel LSB), AES-256-GCM (standard))"
-    ));
+    assert!(s.shows("Used 91 of 28800 bytes (Lossless (pixel LSB), AES-256-GCM (standard))"));
 
-    click(&mut s, "Reveal");
+    s.click("Reveal");
     s.dialogs.answer(s.path("cover-copy.png"));
-    click(&mut s, "Browse\u{2026}");
+    s.click("Browse\u{2026}");
     s.app.reveal_password.push_str("pw");
-    click(&mut s, "Reveal note");
+    s.click("Reveal note");
     assert!(
-        shows(&s, "clicked into place"),
+        s.shows("clicked into place"),
         "the revealed text is on screen"
     );
-    click(&mut s, "Copy");
+    s.click("Copy");
     assert_eq!(s.copied, ["clicked into place"]);
 }
 
@@ -1375,20 +1352,17 @@ fn an_overfull_note_turns_the_meter_into_a_warning() {
     assert_eq!(raw, 30_000);
     assert!(packed < 100, "{packed}");
     // The form says what will happen, next to the control that decides it.
-    assert!(shows(
-        &s,
-        &format!("30,000 bytes, {} after {used}", view::grouped(packed))
-    ));
+    assert!(s.shows(&format!(
+        "30,000 bytes, {} after {used}",
+        rime::format::grouped(packed)
+    )));
 
     // With compression off the same note really is too big, and says so.
     s.send(Message::Compression(Compression::None));
-    assert!(shows(&s, "about 30,073 of 28,800 bytes (1,273 too many)"));
-    assert!(shows(&s, "30,000 bytes, stored uncompressed"));
+    assert!(s.shows("about 30,073 of 28,800 bytes (1,273 too many)"));
+    assert!(s.shows("30,000 bytes, stored uncompressed"));
     s.send(Message::Mode(Mode::Meta));
-    assert!(shows(
-        &s,
-        "About 30,073 bytes. Container mode has no size limit."
-    ));
+    assert!(s.shows("About 30,073 bytes. Container mode has no size limit."));
 }
 
 #[test]
@@ -1407,14 +1381,14 @@ fn every_theme_and_state_builds_and_renders() {
         s.send(Message::Theme(name));
         for tab in [Tab::Hide, Tab::Reveal] {
             s.send(Message::Tab(tab));
-            let mut ui = iced_test::simulator(view::view(&s.app));
+            let mut ui = s.simulate();
             let snapshot = ui.snapshot(&palette.iced_theme(*name));
             assert!(snapshot.is_ok(), "{name} {tab:?} failed to render");
         }
     }
     if let Ok(path) = std::env::var("KATYDID_TEST_SNAPSHOT") {
         s.send(Message::Tab(Tab::Hide));
-        let mut ui = iced_test::simulator(view::view(&s.app));
+        let mut ui = s.simulate();
         let _ = ui
             .snapshot(&s.app.palette().iced_theme(s.app.theme_name))
             .unwrap()
@@ -1429,169 +1403,34 @@ fn every_theme_and_state_builds_and_renders() {
 // option. Fields are found by the label above them, so the tests follow the
 // form if it is rearranged.
 
-use iced::{Point, Rectangle, Size};
-use iced_test::selector::Candidate;
-use iced_test::Simulator;
-
-/// Tall enough that the whole form is on screen without scrolling.
-const WINDOW: Size = Size::new(1080.0, 1500.0);
-
-type Ui<'a> = Simulator<'a, Message>;
-
-fn ui(app: &App) -> Ui<'_> {
-    Simulator::with_size(iced::Settings::default(), WINDOW, view::view(app))
-}
-
-/// The kinds of control a label can sit above.
-#[derive(Clone, Copy, PartialEq)]
-enum Control {
-    /// A single-line text input.
-    TextInput,
-    /// The note editor or the password field.
-    Focusable,
-    /// A dropdown.
-    Select,
-}
-
-/// The bounds of the `control` under the text `label`.
-fn control_below(ui: &mut Ui<'_>, label: &str, control: Control) -> Rectangle {
-    let label_bounds = ui
-        .find(label)
-        .unwrap_or_else(|e| panic!("no label {label:?}: {e:?}"))
-        .bounds();
-    let below = move |bounds: Rectangle| {
-        // Same left edge as the label and starting underneath it, within a
-        // row's height. "Underneath" matters: rows and columns are containers
-        // too, and the column holding the label and its control starts *at*
-        // the label.
-        (bounds.x - label_bounds.x).abs() < 2.0
-            && bounds.y >= label_bounds.y + label_bounds.height
-            && bounds.y <= label_bounds.y + label_bounds.height + 48.0
-    };
-    ui.find(
-        move |candidate: Candidate<'_>| match (control, &candidate) {
-            (Control::TextInput, Candidate::TextInput { bounds, .. }) if below(*bounds) => {
-                Some(*bounds)
-            }
-            (Control::Focusable, Candidate::Focusable { bounds, .. }) if below(*bounds) => {
-                Some(*bounds)
-            }
-            // A dropdown shows up as its cap's container: one row high.
-            (Control::Select, Candidate::Container { bounds, .. })
-                if below(*bounds) && bounds.height < 60.0 =>
-            {
-                Some(*bounds)
-            }
-            _ => None,
-        },
-    )
-    .unwrap_or_else(|e| panic!("no control under {label:?}: {e:?}"))
-}
-
-fn click_at(ui: &mut Ui<'_>, point: Point) {
-    ui.point_at(point);
-    // Move, then click, as a real pointer does. A dropdown's menu selects the
-    // option the pointer last moved over, so a bare click would pick nothing.
-    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: point });
-    let _ = ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
-}
-
-fn drain(s: &mut Session, messages: Vec<Message>) {
-    for message in messages {
-        s.send(message);
-    }
-}
-
-/// Click the text input under `label` and type `text`, one key at a time.
-///
-/// A text input reports each edit as "the whole new value", computed from
-/// the value it was built with. So after every key the app must take the
-/// message and the view be rebuilt, exactly as the real event loop does;
-/// typing a whole word into one stale view would report only its last letter.
-fn type_into(s: &mut Session, label: &str, text: &str) {
-    for c in text.chars() {
-        let messages: Vec<Message> = {
-            let mut ui = ui(&s.app);
-            let field = control_below(&mut ui, label, Control::TextInput);
-            // Click to focus, then End: a click lands the caret wherever it
-            // falls in the text, which for a path longer than the field is
-            // somewhere in the middle.
-            click_at(&mut ui, field.center());
-            ui.tap_key(iced::keyboard::key::Named::End);
-            ui.typewrite(&c.to_string());
-            ui.into_messages().collect()
-        };
-        assert!(
-            !messages.is_empty(),
-            "typing {c:?} into {label:?} did nothing"
-        );
-        drain(s, messages);
-    }
-}
-
-/// Click the editor or password field under `label` and type `text`.
-/// These keep their own state between keys, so one pass is enough.
-fn type_focusable(s: &mut Session, label: &str, text: &str) {
-    let messages: Vec<Message> = {
-        let mut ui = ui(&s.app);
-        let field = control_below(&mut ui, label, Control::Focusable);
-        click_at(&mut ui, field.center());
-        ui.typewrite(text);
-        ui.into_messages().collect()
-    };
-    assert!(!messages.is_empty(), "typing into {label:?} did nothing");
-    drain(s, messages);
-}
-
-/// Open the dropdown under `label` and click its `index`-th option.
-fn pick(s: &mut Session, label: &str, index: usize) {
-    let messages: Vec<Message> = {
-        let mut ui = ui(&s.app);
-        let field = control_below(&mut ui, label, Control::Select);
-        click_at(&mut ui, field.center());
-        // The menu opens under the field, each option one field-height tall.
-        let option = Point::new(
-            field.x + 30.0,
-            field.y + field.height * (index as f32 + 1.5),
-        );
-        click_at(&mut ui, option);
-        ui.into_messages().collect()
-    };
-    assert!(
-        !messages.is_empty(),
-        "picking option {index} of {label:?} did nothing"
-    );
-    drain(s, messages);
-}
-
 #[test]
 fn typing_into_a_path_field_edits_it_key_by_key() {
     let mut s = Session::new();
-    type_into(&mut s, "Cover image", "abc");
+    s.type_under("Cover image", "abc");
     assert_eq!(s.app.cover, "abc");
-    type_into(&mut s, "Cover image", "/d.png");
+    s.type_under("Cover image", "/d.png");
     assert_eq!(s.app.cover, "abc/d.png", "typing appends at the caret");
     // The output is suggested from what was typed.
     assert_eq!(s.app.output, "abc/d-copy.png");
-    type_into(&mut s, "Save as", "x");
+    s.type_under("Save as", "x");
     assert!(s.app.output.ends_with('x'), "{}", s.app.output);
 }
 
 #[test]
 fn typing_into_the_note_editor_and_the_password_field() {
     let mut s = Session::new();
-    type_focusable(&mut s, "Note", "meet at noon");
+    s.type_focusable_under("Note", "meet at noon");
     assert_eq!(s.app.note_text.text().trim_end(), "meet at noon");
     assert_eq!(s.app.detected_type().unwrap().mime(), "text/plain");
 
     assert!(s.app.hide_password.is_empty());
-    type_focusable(&mut s, "Password", "hunter2");
+    s.type_focusable_under("Password", "hunter2");
     assert_eq!(s.app.hide_password.len(), 7);
     s.app
         .hide_password
         .with_bytes(|bytes| assert_eq!(bytes, b"hunter2"));
     // And it is never on screen.
-    assert!(!shows(&s, "hunter2"));
+    assert!(!s.shows("hunter2"));
 }
 
 #[test]
@@ -1600,28 +1439,28 @@ fn every_dropdown_opens_and_selects_by_clicking() {
 
     assert_eq!(s.app.cipher, Cipher::Aes256Gcm);
     for (index, cipher) in Cipher::ALL.into_iter().enumerate() {
-        pick(&mut s, "Cipher", index);
+        s.pick_under("Cipher", index);
         assert_eq!(s.app.cipher, cipher, "option {index}");
     }
-    pick(&mut s, "Cipher", 1);
+    s.pick_under("Cipher", 1);
 
     for (index, compression) in Compression::ALL.into_iter().enumerate() {
-        pick(&mut s, "Compression", index);
+        s.pick_under("Compression", index);
         assert_eq!(s.app.compression, compression, "option {index}");
     }
 
     for index in [2, 0, 1] {
-        pick(&mut s, "Argon2id cost", index);
+        s.pick_under("Argon2id cost", index);
         assert_eq!(s.app.cost, CostChoice(index));
     }
 
     // The mode list is only the modes the format supports.
-    pick(&mut s, "Mode", 1);
+    s.pick_under("Mode", 1);
     assert_eq!(s.app.mode, Mode::Robust);
-    pick(&mut s, "Mode", 2);
+    s.pick_under("Mode", 2);
     assert_eq!(s.app.mode, Mode::Meta);
-    pick(&mut s, "Output format", 1);
-    pick(&mut s, "Mode", 0);
+    s.pick_under("Output format", 1);
+    s.pick_under("Mode", 0);
     assert_eq!(
         s.app.mode,
         Mode::Robust,
@@ -1635,17 +1474,17 @@ fn a_whole_session_by_typing_clicking_and_picking() {
     // A short relative path keeps the typing brief; run from the fixture dir.
     let cover = s.path("cover.png").display().to_string();
 
-    type_into(&mut s, "Cover image", &cover);
+    s.type_under("Cover image", &cover);
     assert!(
         s.app.cover_preview.is_some(),
         "the preview loads once the typed path names a file"
     );
-    type_focusable(&mut s, "Note", r#"{"to":"oak","at":12}"#);
-    pick(&mut s, "Compression", 4);
+    s.type_focusable_under("Note", r#"{"to":"oak","at":12}"#);
+    s.pick_under("Compression", 4);
     assert_eq!(s.app.compression, Compression::Brotli);
-    pick(&mut s, "Argon2id cost", 0);
-    type_focusable(&mut s, "Password", "pw");
-    click(&mut s, "Hide note");
+    s.pick_under("Argon2id cost", 0);
+    s.type_focusable_under("Password", "pw");
+    s.click("Hide note");
     let (tone, lines) = s.hide_lines();
     assert_eq!(tone, Tone::Good, "{lines:?}");
     assert!(
@@ -1654,15 +1493,15 @@ fn a_whole_session_by_typing_clicking_and_picking() {
     );
     assert!(lines[2].contains("Brotli"), "{lines:?}");
 
-    click(&mut s, "Reveal");
+    s.click("Reveal");
     let image = s.path("cover-copy.png").display().to_string();
-    type_into(&mut s, "Image", &image);
+    s.type_under("Image", &image);
     assert!(s.app.image_preview.is_some());
     // The reveal form has its own password field, under a longer label.
-    type_focusable(&mut s, "Password (leave empty if the note has none)", "pw");
-    click(&mut s, "Reveal note");
+    s.type_focusable_under("Password (leave empty if the note has none)", "pw");
+    s.click("Reveal note");
     let found = s.app.revealed.as_ref().expect("the note is found");
     assert_eq!(found.note.as_text(), Some(r#"{"to":"oak","at":12}"#));
     assert_eq!(found.compression, Compression::Brotli);
-    assert!(shows(&s, r#"{"to":"oak","at":12}"#));
+    assert!(s.shows(r#"{"to":"oak","at":12}"#));
 }

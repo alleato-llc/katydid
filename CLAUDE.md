@@ -39,18 +39,17 @@ code is arranged and what must stay true.
 - `crates/katydid-tui`: `App` is plain state (keys in, frame out); `run` is
   the terminal loop.
 - `crates/katydid-gui`: `App::step` is a pure transition returning `Effect`s;
-  `main.rs` turns effects into iced tasks. `native.rs` holds the macOS
-  window chrome, background material and Dock icon (no-ops elsewhere),
-  including the crate's two `unsafe` functions: one orders the material's
-  layer behind the content, without which the window shows the material and
-  nothing else; the other hands AppKit the Dock icon.
-  `icon.rs` draws the app icon from `web/public/favicon.svg`, embedded so the
+  `main.rs` turns effects into iced tasks. `native.rs` sets up the macOS
+  window chrome, background material and Dock icon (no-ops elsewhere)
+  through rime's `native` feature, which holds the AppKit calls and their
+  `unsafe`; the GUI crate forbids it. `icon.rs` draws the app icon, through
+  rime's `app-icon` feature, from `web/public/favicon.svg`, embedded so the
   site and the app share one file: change the icon there, then run
   `scripts/icon.sh` for the one PNG copy (a test fails until you do). Built on `rime`;
   read `../rime/ICED.md` before writing iced code.
 - `crates/katydid-jxl`: the libjxl encoder, loaded with `dlopen` when a
-  JPEG XL has to be written. It holds the workspace's only `unsafe` besides
-  two functions in the GUI's `native.rs` (`katydid-core` forbids it), behind
+  JPEG XL has to be written. It holds the workspace's only `unsafe`
+  (`katydid-core` and `katydid-gui` forbid it), behind
   two safe functions. A library that is missing, the wrong version, or not laid out
   as declared is an error, never a crash: keep it that way, and check the
   declarations against the real headers before widening `SUPPORTED`.
@@ -73,8 +72,9 @@ time, never linked: `libjxl`.
 
 The GUI's look comes from rime, and changes to it belong there: the macOS
 palettes, `Palette::surface_theme`, and the control shapes (segmented, toggle,
-stepper, slider, the capped `select`). katydid needs rime at commit `0ed77f4`
-or later. Update the README's rime note when that floor moves.
+stepper, slider, the capped `select`), the window chrome and material
+(`rime::native`), and the headless test harness (`rime::testing`). katydid
+needs rime at commit `7360228` or later. Update the README's rime note when that floor moves.
 
 ## Gate
 
@@ -179,7 +179,7 @@ components *look* is pinned by rime's own golden images, not here.
 - Tests live in each crate's `tests/` directory, not inline. They cover
   behaviour through the public surface: the CLI by running the binary, the
   TUI by key events against a `TestBackend`, the GUI by `App::step` plus
-  `iced_test`'s simulator.
+  `iced_test`'s simulator, driven through `rime::testing::Harness`.
 - **An end-to-end test checks the image, not just the round trip.** Wherever
   a test produces an image through a frontend, it opens it with
   `katydid_fixtures::decode_as` (the `image` crate, not katydid) and checks
@@ -194,11 +194,12 @@ components *look* is pinned by rime's own golden images, not here.
   what is written must read back. Add one with any new parser. Limits are
   tested at a size a test can afford through a parameter
   (`compress::unpack_within`), and once for real.
-- The GUI has tests that type and click like a person (`type_into`,
-  `type_focusable`, `pick` in `tests/gui.rs`). They find a control by the
-  label above it, so give a new field a label and they can reach it. A text
-  input must be typed into one key per rebuilt view, as the real loop does;
-  the helper explains why.
+- The GUI has tests that type and click like a person: the test session
+  implements `rime::testing::Harness`, whose `type_under`,
+  `type_focusable_under` and `pick_under` find a control by the label above
+  it, so give a new field a label and they can reach it. A text input must
+  be typed into one key per rebuilt view, as the real loop does; the
+  trait's docs explain why.
 - `[profile.dev.package."*"] opt-level = 3` keeps Argon2 and the codecs fast
   under `cargo test`; do not remove it.
 - Comments explain why. No fabricated numbers in docs: capacities in the

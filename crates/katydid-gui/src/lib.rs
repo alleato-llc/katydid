@@ -9,9 +9,8 @@
 //! and no file dialog. `main.rs` is the adapter that turns effects into iced
 //! tasks.
 
-// Denied, not forbidden: `native::send_material_behind` and
-// `native::set_dock_icon` are the two places it is allowed, and say why.
-#![deny(unsafe_code)]
+// The AppKit calls that need it live in rime's `native` feature.
+#![forbid(unsafe_code)]
 
 pub mod app;
 pub mod icon;
