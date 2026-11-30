@@ -6,6 +6,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Color, Element, Length};
 use katydid_core::{report, Cipher, Compression, Format, Mode, NoteKind, Probe};
+use rime::format::grouped;
 use rime::theme::{self, Palette};
 use rime::widgets::{
     button, card, checkerboard, image_view, labeled, meter, path_field, pill, section,
@@ -646,17 +647,4 @@ fn mode_blurb(mode: Mode) -> &'static str {
         Mode::Robust => "Survives lossy compression, with far less room. Quality and strength rise on their own if the note would not survive.",
         Mode::Meta => "Stored beside the image data, with no size limit. Invisible in viewers, but found by anyone who inspects the file.",
     }
-}
-
-/// `1234567` as `1,234,567`.
-pub fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }

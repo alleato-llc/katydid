@@ -261,8 +261,8 @@ screenshots here, which are captured from the app's own framebuffer.
 katydid builds against three sibling checkouts, side by side with it:
 
 - [`../rime`](https://github.com/alleato-llc/rime), the GUI component kit.
-  It needs the macOS themes and native-shaped controls (rime commit
-  `0ed77f4` or later).
+  It needs the macOS themes, native-shaped controls, window chrome and test
+  harness (rime commit `7360228` or later).
 - [`../dorado`](https://github.com/alleato-llc/dorado) and
   [`../foxtrot`](https://github.com/alleato-llc/foxtrot), for their ciphers.
 
