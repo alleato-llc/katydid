@@ -200,8 +200,9 @@ pub enum Message {
     Tab(Tab),
     Appearance(Appearance),
     Accent(Accent),
-    /// Turn the translucent background (the system's material) on or off.
-    Translucent,
+    /// How much of the system's material shows through the window, from 0
+    /// (solid) to 1, as the slider gives it; kept as a whole percentage.
+    Translucency(f32),
     /// The operating system's appearance: `true` for dark.
     SystemAppearance(bool),
     /// The window exists; time to ask for its native material.
@@ -386,9 +387,11 @@ pub struct App {
     pub appearance: Appearance,
     /// The accent colour.
     pub accent: Accent,
-    /// The person wants the system's material as the window's background.
-    /// Whether it shows also needs the material in place ([`App::translucent`]).
-    pub translucent_background: bool,
+    /// How much of the system's material the person wants through the
+    /// window, as a percentage; `None` is the palette's own amount
+    /// ([`App::translucency`]). Whether it shows also needs the material in
+    /// place ([`App::translucent`]).
+    pub translucency: Option<u8>,
     /// Whether the OS is in dark appearance; decides the System appearance.
     pub system_dark: bool,
     /// Set by the screenshot harness: ignore what the OS reports.
@@ -477,7 +480,7 @@ impl App {
             tab: Tab::Hide,
             appearance: look.appearance,
             accent: look.accent,
-            translucent_background: look.translucent,
+            translucency: look.translucency,
             system_dark: false,
             appearance_pinned: false,
             window: None,
@@ -537,7 +540,7 @@ impl App {
         Look {
             appearance: self.appearance,
             accent: self.accent,
-            translucent: self.translucent_background,
+            translucency: self.translucency,
         }
     }
 
@@ -546,14 +549,20 @@ impl App {
         format!("{} {}", self.appearance.name(), self.accent.name())
     }
 
-    /// Whether the window background should be left to the native material:
-    /// whenever it is in place and the person has not turned it off. A
+    /// How see-through the window is painted over the material, from 0
+    /// (solid) to 1: the chosen percentage, or the palette's own amount.
+    pub fn translucency(&self) -> f32 {
+        self.palette().translucency(self.translucency)
+    }
+
+    /// Whether the window background should let the native material show:
+    /// whenever it is in place and the translucency is above 0. A
     /// chosen Light or Dark tells the material to match
     /// ([`Effect::MaterialAppearance`]), so every appearance sits on its own.
-    /// The material stays applied when the setting is off, under the
-    /// painted background, so turning it back on needs no restart.
+    /// The material stays applied at 0, under the painted background, so
+    /// raising it again needs no restart.
     pub fn translucent(&self) -> bool {
-        self.material && self.translucent_background
+        self.material && self.translucency() > 0.0
     }
 
     /// Write the look to the theme file, if there is one. Losing it costs
@@ -693,8 +702,9 @@ impl App {
                 self.accent = accent;
                 self.save_look();
             }
-            Message::Translucent => {
-                self.translucent_background = !self.translucent_background;
+            Message::Translucency(amount) => {
+                // In range by construction, so the cast cannot truncate.
+                self.translucency = Some((amount.clamp(0.0, 1.0) * 100.0).round() as u8);
                 self.save_look();
             }
 

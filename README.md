@@ -234,8 +234,9 @@ switch forms, Esc quits. Only the options the chosen mode uses are shown.
 `katydid-gui` looks like a macOS app: Apple's system colors and bordered
 fields. "Appearance" follows the system's light or dark by default, or
 keeps to Light or Dark; "Accent color" is the system's blue unless you pick
-another; "Translucent background" (on by default) lets the system's frosted
-material show through the window. All three are remembered.
+another; "Translucency" sets how much of the system's frosted material shows
+through the window, from 0% (solid) to 100%. Until you move it, it uses the
+appearance's own amount: 28% in dark, 60% in light. All three are remembered.
 The preview pane shows the image and, while hiding, how much of its capacity
 the note will use.
 
@@ -255,8 +256,8 @@ On macOS the window draws its own title bar, in the app's colors, with the
 system's close, minimize and zoom buttons and the app's icon; drag it to move
 the window, double-click it to zoom. The window background, title bar
 included, is the system's own frosted material, tinted with the window's
-color and made light or dark to match the appearance. Turn "Translucent background" off for a
-painted, opaque window; it changes at once. The material does not appear in the
+color and made light or dark to match the appearance. Set "Translucency" to 0%
+for a painted, opaque window; it changes at once. The material does not appear in the
 screenshots here, which are captured from the app's own framebuffer.
 `KATYDID_NATIVE_LOG=1` prints whether the material was applied.
 
@@ -266,7 +267,7 @@ katydid builds against three sibling checkouts, side by side with it:
 
 - [`../rime`](https://github.com/alleato-llc/rime), the GUI component kit.
   It needs the macOS appearance and accent colors, native-shaped controls,
-  the drawn title bar, window chrome and test harness (rime commit `03466c0`
+  the drawn title bar, window chrome and test harness (rime commit `65f9d8d`
   or later).
 - [`../dorado`](https://github.com/alleato-llc/dorado) and
   [`../foxtrot`](https://github.com/alleato-llc/foxtrot), for their ciphers.

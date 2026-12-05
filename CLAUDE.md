@@ -41,10 +41,10 @@ code is arranged and what must stay true.
 - `crates/katydid-gui`: `App::step` is a pure transition returning `Effect`s;
   `main.rs` turns effects into iced tasks. `look.rs` is the window's look:
   rime's `Appearance` (System, Light, Dark) and `Accent`, the one macOS look
-  the house apps share (no theme catalog), whether the background is
-  translucent (the material stays applied when it is off, painted over), and
-  the file that remembers them
-  (it still reads the theme name older builds saved). On macOS the window
+  the house apps share (no theme catalog), how translucent the background is
+  (a percentage, or the palette's own amount; the material stays applied at
+  0, painted over), and the file that remembers them
+  (it still reads the theme name, and the on/off switch, older builds saved). On macOS the window
   draws its own title bar (rime's `title_bar`, the icon at its right), with
   the system's own buttons kept over its left end. `native.rs` sets up the macOS
   window chrome, background material (in every appearance, told light or
@@ -82,7 +82,7 @@ The GUI's look comes from rime, and changes to it belong there: the macOS
 palettes with `Appearance` and `Accent`, `Palette::surface_theme`, the
 control shapes (segmented, toggle, stepper, slider, the capped `select`), the
 title bar, the window chrome and material (`rime::native`), and the headless
-test harness (`rime::testing`). katydid needs rime at commit `03466c0` or
+test harness (`rime::testing`). katydid needs rime at commit `65f9d8d` or
 later. Update the README's rime note when that floor moves.
 
 ## Gate

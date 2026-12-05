@@ -105,15 +105,23 @@ pub fn view(app: &App) -> Element<'_, Message> {
         // Under the native material the window paints its colour partly
         // see-through, so the frost shows but keeps the palette's tone.
         .style(move |_theme| container::Style {
-            background: Some(if translucent { p.window_tint() } else { p.bg }.into()),
+            background: Some(
+                if translucent {
+                    p.window_tint(app.translucency())
+                } else {
+                    p.bg
+                }
+                .into(),
+            ),
             ..container::Style::default()
         })
         .into()
 }
 
 /// The window's look, at the header's right: the appearance and accent
-/// pickers side by side, the translucent background's switch under them.
+/// pickers side by side, the translucency's slider under them.
 fn look_settings(app: &App) -> Element<'_, Message> {
+    let translucency = app.translucency();
     let appearance = container(labeled(
         "Appearance",
         select(
@@ -138,10 +146,15 @@ fn look_settings(app: &App) -> Element<'_, Message> {
     .width(LOOK_PICKER);
     column![
         row![appearance, accent].spacing(LOOK_GAP),
-        toggle(
-            "Translucent background",
-            app.translucent_background,
-            Message::Translucent,
+        labeled(
+            "Translucency",
+            slider(
+                "",
+                0.0..=1.0,
+                translucency,
+                format!("{:.0}%", translucency * 100.0),
+                Message::Translucency,
+            ),
         ),
     ]
     .spacing(8)

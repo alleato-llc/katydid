@@ -1303,11 +1303,19 @@ fn the_appearance_and_accent_are_remembered() {
 }
 
 #[test]
-fn the_translucent_background_is_a_setting_that_takes_effect_at_once() {
+fn the_translucency_is_a_setting_that_takes_effect_at_once() {
     let dir = katydid_fixtures::tempdir().unwrap();
     let file = dir.path().join("theme");
     let mut app = App::new(Box::new(Script::default()), Some(file.clone()));
-    assert!(app.translucent_background, "on by default");
+    assert_eq!(app.translucency, None, "the palette's own by default");
+    for (appearance, palette) in [
+        (Appearance::Dark, rime::theme::MACOS_DARK),
+        (Appearance::Light, rime::theme::MACOS_LIGHT),
+    ] {
+        app.appearance = appearance;
+        assert_eq!(app.translucency(), palette.translucency(None));
+    }
+    app.appearance = Appearance::System;
 
     let id = iced::window::Id::unique();
     let effects = app.step(Message::WindowOpened(id));
@@ -1320,47 +1328,79 @@ fn the_translucent_background_is_a_setting_that_takes_effect_at_once() {
     app.step(Message::Material(true));
     assert!(app.translucent());
 
-    // Off: the window paints its own background over the material, at once.
-    assert!(app.step(Message::Translucent).is_empty());
-    assert!(!app.translucent() && !app.translucent_background);
+    // 0: the window paints its own solid background over the material, at once.
+    assert!(app.step(Message::Translucency(0.0)).is_empty());
+    assert_eq!(app.translucency, Some(0));
+    assert!(!app.translucent());
     let reopened = App::new(Box::new(Script::default()), Some(file.clone()));
-    assert!(!reopened.translucent_background, "remembered off");
+    assert_eq!(reopened.translucency, Some(0), "remembered solid");
 
-    app.step(Message::Translucent);
+    // The slider's fraction is kept as a whole percentage, and saved.
+    app.step(Message::Translucency(0.454));
+    assert_eq!(app.translucency, Some(45));
     assert!(app.translucent());
+    assert!((app.translucency() - 0.45).abs() < 1e-6);
     let reopened = App::new(Box::new(Script::default()), Some(file.clone()));
-    assert!(reopened.translucent_background, "remembered on");
+    assert_eq!(reopened.translucency, Some(45), "remembered 45%");
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("translucency = 45"));
+    app.step(Message::Translucency(7.0));
+    assert_eq!(app.translucency, Some(100), "held to the slider's range");
 
-    // Without the material there is nothing to show through, on or off.
+    // Without the material there is nothing to show through, at any amount.
     let mut bare = App::new(Box::new(Script::default()), None);
     assert!(!bare.translucent());
     bare.step(Message::Material(false));
     assert!(!bare.translucent());
-
-    // A file from before the setting, or a value it cannot read, means on.
-    for text in [
-        "Dracula",
-        "appearance = Dark\naccent = Teal\n",
-        "appearance = Dark\ntranslucent = maybe\n",
-    ] {
-        std::fs::write(&file, text).unwrap();
-        let app = App::new(Box::new(Script::default()), Some(file.clone()));
-        assert!(app.translucent_background, "{text:?}");
-    }
-    std::fs::write(&file, "translucent = false\n").unwrap();
-    let app = App::new(Box::new(Script::default()), Some(file.clone()));
-    assert!(!app.translucent_background);
-    assert_eq!(app.appearance, Appearance::System);
 }
 
 #[test]
-fn the_translucent_background_switch_is_clicked_beside_the_look_pickers() {
+fn a_saved_switch_from_before_becomes_a_translucency() {
+    let dir = katydid_fixtures::tempdir().unwrap();
+    let file = dir.path().join("theme");
+    for (text, expected) in [
+        // The switch off was a solid window; on was the palette's own amount.
+        ("translucent = false\n", Some(0)),
+        ("appearance = Dark\ntranslucent = true\n", None),
+        // The percentage, where there is one, wins over the old switch.
+        ("translucent = false\ntranslucency = 30\n", Some(30)),
+        ("translucency = 0\ntranslucent = true\n", Some(0)),
+        // A file from before either, or a value it cannot read, is the default.
+        ("Dracula", None),
+        ("appearance = Dark\naccent = Teal\n", None),
+        ("appearance = Dark\ntranslucent = maybe\n", None),
+        ("translucency = lots\n", None),
+        ("translucency = 101\n", None),
+        ("translucency = -5\ntranslucent = false\n", None),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let app = App::new(Box::new(Script::default()), Some(file.clone()));
+        assert_eq!(app.translucency, expected, "{text:?}");
+    }
+
+    // Saving writes only the new key.
+    std::fs::write(&file, "translucent = false\n").unwrap();
+    let mut app = App::new(Box::new(Script::default()), Some(file.clone()));
+    assert_eq!(app.appearance, Appearance::System);
+    app.step(Message::Accent(Accent::Teal));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("translucency = 0") && !text.contains("translucent ="),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn the_translucency_slider_sits_beside_the_look_pickers() {
     let mut s = Session::new();
-    assert!(s.shows("Translucent background"));
-    s.click("Translucent background");
-    assert!(!s.app.translucent_background);
-    s.click("Translucent background");
-    assert!(s.app.translucent_background);
+    assert!(s.shows("Translucency"));
+    let default = format!("{:.0}%", s.app.translucency() * 100.0);
+    assert!(s.shows(&default), "the palette's own amount, {default}");
+    s.send(Message::Translucency(0.0));
+    assert!(s.shows("0%"));
+    s.send(Message::Translucency(0.72));
+    assert!(s.shows("72%") && !s.shows(&default));
 }
 
 #[test]
@@ -1404,7 +1444,7 @@ fn a_saved_theme_from_before_becomes_the_nearest_appearance() {
         Look {
             appearance: Appearance::Dark,
             accent: Accent::Graphite,
-            translucent: true,
+            translucency: None,
         },
         "{text:?}"
     );

@@ -63,8 +63,9 @@ carrier puts its bits, and the error correction.
   saved by an earlier build opens as the appearance nearest to it.
 - The system's frosted window material is used in every appearance, not
   only under System, and turns light or dark to match a chosen one. A
-  "Translucent background" switch, on by default, turns it off for an
-  opaque window.
+  "Translucency" slider sets how much of it shows through, from 0% (an
+  opaque window) to 100%; until it is moved, the appearance's own amount
+  (28% dark, 60% light) applies.
 - On macOS the window draws its own title bar, with the system's own
   buttons at its left and the app's icon at its right. The material is
   tinted with the window's color, so a dark window stays dark over a light
