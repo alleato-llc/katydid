@@ -57,5 +57,15 @@ carrier puts its bits, and the error correction.
 
 ### Changed
 
+- The window has one look, macOS's, shared with the other apps built on
+  rime. Its "Theme" menu is gone: "Appearance" chooses System, Light or
+  Dark, and "Accent color" the accent (blue by default, as before). A theme
+  saved by an earlier build opens as the appearance nearest to it.
+- The system's frosted window material is used in every appearance, not
+  only under System, and turns light or dark to match a chosen one. A
+  "Translucent background" switch, on by default, turns it off for an
+  opaque window.
+- On macOS the window draws its own title bar, with its buttons and the
+  app's icon, in place of the system's traffic lights over the header.
 - A wrong password takes about a second to report, since every preset is
   tried. A note hidden at strong takes as long to open.

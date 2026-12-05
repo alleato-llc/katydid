@@ -15,24 +15,36 @@ use katydid_core::{
     Cipher, CoverInfo, Format, HideOptions, HideReport, KdfCost, Mode, NoteKind, Revealed,
 };
 use katydid_core::{Probe, RemoveReport};
-use rime::theme::{builtin_themes, Palette};
+use rime::theme::{Accent, Appearance, Palette};
 use rime::widgets::{SecretHandle, Texture};
 use zeroize::Zeroizing;
 
+use crate::look::Look;
 use crate::shot;
 
 /// Longest side of the preview texture. The engine always works on the full
 /// image; this only bounds what is uploaded to the GPU.
 const PREVIEW_MAX: u32 = 1400;
-/// The theme that follows the operating system's light/dark appearance,
-/// using rime's macOS palettes. The default, so the window looks native.
-pub const SYSTEM_THEME: &str = "System";
 
-/// The names the theme picker offers: "System" first, then rime's catalog.
-pub fn theme_names() -> Vec<&'static str> {
-    std::iter::once(SYSTEM_THEME)
-        .chain(builtin_themes().iter().map(|(name, _, _)| *name))
-        .collect()
+/// What the appearance picker offers, as it names them.
+pub fn appearance_names() -> Vec<&'static str> {
+    Appearance::ALL.iter().map(|a| a.name()).collect()
+}
+
+/// What the accent colour picker offers, as it names them.
+pub fn accent_names() -> Vec<&'static str> {
+    Accent::ALL.iter().map(|a| a.name()).collect()
+}
+
+/// What the window's own title bar asks of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowAction {
+    /// A press on the bar's empty part: move the window.
+    Drag,
+    Close,
+    Minimize,
+    /// The zoom button, or a double-click on the bar.
+    Zoom,
 }
 
 /// Longest note text that is compressed in the UI to keep the capacity meter
@@ -186,7 +198,10 @@ pub struct RemoveDone {
 #[derive(Clone, Debug)]
 pub enum Message {
     Tab(Tab),
-    Theme(&'static str),
+    Appearance(Appearance),
+    Accent(Accent),
+    /// Turn the translucent background (the system's material) on or off.
+    Translucent,
     /// The operating system's appearance: `true` for dark.
     SystemAppearance(bool),
     /// The window exists; time to ask for its native material.
@@ -199,9 +214,8 @@ pub enum Message {
     FileDropped(PathBuf),
     /// Whether the native window material is in place.
     Material(bool),
-    /// A press on the header's empty space: drag the window, as a title bar
-    /// would.
-    DragWindow,
+    /// The drawn title bar asks the window to move, close, minimize or zoom.
+    Window(WindowAction),
 
     Cover(String),
     BrowseCover,
@@ -258,10 +272,15 @@ pub enum Effect {
     Copy(String),
     /// Hand an event to the screenshot harness.
     Shot(shot::Event),
-    /// Ask the platform for the native window material.
-    ApplyMaterial(iced::window::Id),
-    /// Start a window drag.
-    DragWindow(iced::window::Id),
+    /// Hide the system's window buttons: the app draws its own title bar.
+    HideWindowButtons(iced::window::Id),
+    /// Ask the platform for the native window material, and make it light
+    /// (`Some(false)`), dark (`Some(true)`) or as the system is (`None`).
+    ApplyMaterial(iced::window::Id, Option<bool>),
+    /// The appearance changed: tell the material, which is already there.
+    MaterialAppearance(iced::window::Id, Option<bool>),
+    /// Carry out what the title bar asked of the window.
+    Window(iced::window::Id, WindowAction),
 }
 
 /// A blocking unit of work. [`Job::run`] is synchronous and self-contained,
@@ -365,8 +384,14 @@ pub trait Dialogs {
 /// The whole window's state.
 pub struct App {
     pub tab: Tab,
-    pub theme_name: &'static str,
-    /// Whether the OS is in dark appearance; decides the "System" theme.
+    /// Light, dark or as the system is.
+    pub appearance: Appearance,
+    /// The accent colour.
+    pub accent: Accent,
+    /// The person wants the system's material as the window's background.
+    /// Whether it shows also needs the material in place ([`App::translucent`]).
+    pub translucent_background: bool,
+    /// Whether the OS is in dark appearance; decides the System appearance.
     pub system_dark: bool,
     /// Set by the screenshot harness: ignore what the OS reports.
     pub appearance_pinned: bool,
@@ -374,9 +399,9 @@ pub struct App {
     window: Option<iced::window::Id>,
     /// The native window material is in place behind the content.
     pub material: bool,
-    /// The header doubles as the title bar (macOS): it leaves room for the
-    /// traffic lights and drags the window.
-    pub unified_title_bar: bool,
+    /// The window draws its own title bar, where the system's is hidden
+    /// (macOS).
+    pub title_bar: bool,
 
     pub cover: String,
     pub note_input: NoteInput,
@@ -434,29 +459,32 @@ pub struct App {
     pub drop_hover: bool,
     pub shot: Option<shot::Shot>,
     dialogs: Box<dyn Dialogs>,
-    /// Where the theme choice is remembered; `None` to not persist.
+    /// Where the appearance and accent are remembered; `None` to not
+    /// persist.
     theme_file: Option<PathBuf>,
 }
 
 impl App {
-    /// A fresh window. `theme_file`, if given, is read now and written
-    /// whenever the theme changes.
+    /// A fresh window. `theme_file`, if given, is read now (a file from
+    /// before the appearance setting, naming a theme, reads too) and written
+    /// whenever the appearance or accent changes.
     pub fn new(dialogs: Box<dyn Dialogs>, theme_file: Option<PathBuf>) -> Self {
-        let saved = theme_file
+        let look = theme_file
             .as_deref()
-            .and_then(|p| std::fs::read_to_string(p).ok());
-        let theme_name = saved
-            .and_then(|name| theme_names().into_iter().find(|n| *n == name.trim()))
-            .unwrap_or(SYSTEM_THEME);
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|text| Look::parse(&text))
+            .unwrap_or_default();
         let defaults = HideOptions::default();
         App {
             tab: Tab::Hide,
-            theme_name,
+            appearance: look.appearance,
+            accent: look.accent,
+            translucent_background: look.translucent,
             system_dark: false,
             appearance_pinned: false,
             window: None,
             material: false,
-            unified_title_bar: crate::native::UNIFIED_TITLE_BAR,
+            title_bar: crate::native::TITLE_BAR,
             cover: String::new(),
             note_input: NoteInput::Text,
             note_text: text_editor::Content::new(),
@@ -501,30 +529,44 @@ impl App {
         }
     }
 
-    /// The active rime palette.
+    /// The active rime palette: macOS's light or dark, with the accent.
     pub fn palette(&self) -> Palette {
-        if self.theme_name == SYSTEM_THEME {
-            return if self.system_dark {
-                rime::theme::MACOS_DARK
-            } else {
-                rime::theme::MACOS_LIGHT
-            };
-        }
-        builtin_themes()
-            .iter()
-            .find(|(name, _, _)| *name == self.theme_name)
-            .map(|(_, palette, _)| *palette)
-            .unwrap_or(rime::theme::MACOS_LIGHT)
+        self.appearance.palette(self.system_dark, self.accent)
     }
 
-    /// Whether the window background should be left to the native material.
-    ///
-    /// Only under the System theme: the material takes the operating system's
-    /// light or dark appearance, which is exactly what that theme follows. A
-    /// theme picked by name paints its own opaque background over it, so
-    /// Dracula never sits on a light frosted pane.
+    /// The appearance and accent, as they are saved.
+    pub fn look(&self) -> Look {
+        Look {
+            appearance: self.appearance,
+            accent: self.accent,
+            translucent: self.translucent_background,
+        }
+    }
+
+    /// The name iced's theme is given: the appearance and accent it shows.
+    pub fn theme_name(&self) -> String {
+        format!("{} {}", self.appearance.name(), self.accent.name())
+    }
+
+    /// Whether the window background should be left to the native material:
+    /// whenever it is in place and the person has not turned it off. A
+    /// chosen Light or Dark tells the material to match
+    /// ([`Effect::MaterialAppearance`]), so every appearance sits on its own.
+    /// The material stays applied when the setting is off, under the
+    /// painted background, so turning it back on needs no restart.
     pub fn translucent(&self) -> bool {
-        self.material && self.theme_name == SYSTEM_THEME
+        self.material && self.translucent_background
+    }
+
+    /// Write the look to the theme file, if there is one. Losing it costs
+    /// only the next launch's look, so a failure is not reported.
+    fn save_look(&self) {
+        if let Some(path) = &self.theme_file {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(path, self.look().to_text());
+        }
     }
 
     /// The modes the current format can do.
@@ -642,14 +684,20 @@ impl App {
     pub fn step(&mut self, message: Message) -> Vec<Effect> {
         match message {
             Message::Tab(tab) => self.tab = tab,
-            Message::Theme(name) => {
-                self.theme_name = name;
-                if let Some(path) = &self.theme_file {
-                    if let Some(dir) = path.parent() {
-                        let _ = std::fs::create_dir_all(dir);
-                    }
-                    let _ = std::fs::write(path, name);
+            Message::Appearance(appearance) => {
+                self.appearance = appearance;
+                self.save_look();
+                if let (Some(id), true) = (self.window, self.material) {
+                    return vec![Effect::MaterialAppearance(id, appearance.forced())];
                 }
+            }
+            Message::Accent(accent) => {
+                self.accent = accent;
+                self.save_look();
+            }
+            Message::Translucent => {
+                self.translucent_background = !self.translucent_background;
+                self.save_look();
             }
 
             Message::SystemAppearance(dark) => {
@@ -660,16 +708,21 @@ impl App {
 
             Message::WindowOpened(id) => {
                 self.window = Some(id);
+                let mut effects = Vec::new();
+                if self.title_bar {
+                    effects.push(Effect::HideWindowButtons(id));
+                }
                 // The harness captures the framebuffer, where a background
                 // left to the OS would simply be missing.
                 if self.shot.is_none() {
-                    return vec![Effect::ApplyMaterial(id)];
+                    effects.push(Effect::ApplyMaterial(id, self.appearance.forced()));
                 }
+                return effects;
             }
             Message::Material(applied) => self.material = applied,
-            Message::DragWindow => {
+            Message::Window(action) => {
                 if let Some(id) = self.window {
-                    return vec![Effect::DragWindow(id)];
+                    return vec![Effect::Window(id, action)];
                 }
             }
 

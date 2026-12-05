@@ -8,10 +8,13 @@
 //!
 //! - `KATYDID_SHOT=<path>`: capture the window to `<path>` (a PNG) and exit.
 //! - `KATYDID_SHOT_TAB=hide|reveal|remove`: which screen.
-//! - `KATYDID_SHOT_THEME=<name>`: `System` (the default) or a built-in theme,
-//!   e.g. `GitHub Light`.
-//! - `KATYDID_SHOT_APPEARANCE=light|dark`: what the `System` theme should see,
-//!   instead of asking the OS, so a capture does not depend on the machine.
+//! - `KATYDID_SHOT_LOOK=System|Light|Dark`: the appearance setting
+//!   (`System`, the default, follows `KATYDID_SHOT_APPEARANCE`).
+//! - `KATYDID_SHOT_ACCENT=<name>`: the accent colour, as the picker names it
+//!   (`Blue`, the default, `Royal purple`, `Teal`, ...).
+//! - `KATYDID_SHOT_APPEARANCE=light|dark`: what the System appearance should
+//!   see, instead of asking the OS, so a capture does not depend on the
+//!   machine.
 //! - `KATYDID_SHOT_COVER=<path>`: load a cover on the Hide screen.
 //! - `KATYDID_SHOT_TEXT=<text>`: the note text.
 //! - `KATYDID_SHOT_FORMAT=webp|avif`, `KATYDID_SHOT_MODE=lsb|robust|meta`,
@@ -34,6 +37,7 @@ use iced::{window, Task};
 use katydid_core::{Format, Mode};
 
 use crate::app::{App, Effect, Message, Tab};
+use crate::look;
 
 /// Frames to let pass before capturing, so fonts and the image settle.
 const SETTLE_FRAMES: u32 = 12;
@@ -62,13 +66,11 @@ pub fn configure(app: &mut App) {
     };
     let var = |name: &str| std::env::var(name).ok();
 
-    if let Some(theme) = var("KATYDID_SHOT_THEME") {
-        if let Some(name) = crate::app::theme_names()
-            .into_iter()
-            .find(|name| *name == theme)
-        {
-            app.theme_name = name;
-        }
+    if let Some(appearance) = var("KATYDID_SHOT_LOOK").and_then(|n| look::appearance_named(&n)) {
+        app.appearance = appearance;
+    }
+    if let Some(accent) = var("KATYDID_SHOT_ACCENT").and_then(|n| look::accent_named(&n)) {
+        app.accent = accent;
     }
     if let Some(appearance) = var("KATYDID_SHOT_APPEARANCE") {
         app.system_dark = appearance == "dark";

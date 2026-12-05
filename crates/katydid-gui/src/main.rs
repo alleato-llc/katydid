@@ -2,14 +2,14 @@
 //!
 //! Everything interesting is in the library. This file supplies the three
 //! things that need a real machine: native file dialogs, a place to remember
-//! the theme, and an executor to run [`Effect`]s on.
+//! the appearance and accent, and an executor to run [`Effect`]s on.
 
 use std::path::{Path, PathBuf};
 
 use iced::futures::channel::oneshot;
 use iced::{Subscription, Task, Theme};
 use katydid_gui::app::Job;
-use katydid_gui::{native, shot, view, App, Dialogs, Effect, Message};
+use katydid_gui::{native, shot, view, App, Dialogs, Effect, Message, WindowAction};
 
 struct NativeDialogs;
 
@@ -45,7 +45,7 @@ fn appearance(mode: iced::theme::Mode) -> Message {
 
 fn boot() -> (App, Task<Message>) {
     let shooting = std::env::var_os("KATYDID_SHOT").is_some();
-    // A screenshot run must not read or rewrite the user's saved theme.
+    // A screenshot run must not read or rewrite the user's saved look.
     let mut app = App::new(
         Box::new(NativeDialogs),
         if shooting { None } else { theme_file() },
@@ -65,14 +65,30 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
                 Some(shot) => shot::handle(shot, event),
                 None => Task::none(),
             },
+            Effect::HideWindowButtons(id) => {
+                iced::window::run(id, |window| native::hide_window_buttons(window)).discard()
+            }
             // The window has opened: the app is running and this callback is on
             // the main thread, which is what AppKit needs for both.
-            Effect::ApplyMaterial(id) => iced::window::run(id, |window| {
+            Effect::ApplyMaterial(id, dark) => iced::window::run(id, move |window| {
                 native::set_dock_icon();
-                native::apply_material(window)
+                let applied = native::apply_material(window);
+                if applied {
+                    native::set_material_appearance(window, dark);
+                }
+                applied
             })
             .map(Message::Material),
-            Effect::DragWindow(id) => iced::window::drag(id),
+            Effect::MaterialAppearance(id, dark) => iced::window::run(id, move |window| {
+                native::set_material_appearance(window, dark)
+            })
+            .discard(),
+            Effect::Window(id, action) => match action {
+                WindowAction::Drag => iced::window::drag(id),
+                WindowAction::Close => iced::window::close(id),
+                WindowAction::Minimize => iced::window::minimize(id, true),
+                WindowAction::Zoom => iced::window::toggle_maximize(id),
+            },
         }
     }))
 }
@@ -91,7 +107,7 @@ async fn run(job: Job) -> Message {
 fn theme(app: &App) -> Theme {
     // Fields and dropdowns take the card's surface and a hairline border,
     // as native macOS forms do; view() paints the window background itself.
-    app.palette().surface_theme(app.theme_name)
+    app.palette().surface_theme(app.theme_name())
 }
 
 fn subscription(app: &App) -> Subscription<Message> {

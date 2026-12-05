@@ -231,9 +231,11 @@ switch forms, Esc quits. Only the options the chosen mode uses are shown.
 
 ![The Reveal screen in the dark appearance, showing a recovered note](web/public/screenshots/reveal-dark.png)
 
-`katydid-gui` follows the system's light or dark appearance by default (the
-"System" theme: Apple's system colors, bordered fields, system blue). The
-theme menu also offers every palette `rime` ships; the choice is remembered.
+`katydid-gui` looks like a macOS app: Apple's system colors and bordered
+fields. "Appearance" follows the system's light or dark by default, or
+keeps to Light or Dark; "Accent color" is the system's blue unless you pick
+another; "Translucent background" (on by default) lets the system's frosted
+material show through the window. All three are remembered.
 The preview pane shows the image and, while hiding, how much of its capacity
 the note will use.
 
@@ -249,10 +251,12 @@ container (which may be a note), or that nothing shows. The last is not
 "nothing is there": a note in the pixels under a password cannot be
 detected without it.
 
-On macOS the window has no separate title bar: the header runs to the top
-edge with the traffic lights over it, and dragging its empty space moves the
-window. Under the System theme the window background is the system's own
-frosted material rather than a painted color. Neither appears in the
+On macOS the window draws its own title bar, in the app's colors, with its
+close, minimize and zoom buttons and the app's icon; drag it to move the
+window, double-click it to zoom. The window background, title bar included,
+is the system's own frosted material rather than a painted color, made light
+or dark to match the appearance. Turn "Translucent background" off for a
+painted, opaque window; it changes at once. The material does not appear in the
 screenshots here, which are captured from the app's own framebuffer.
 `KATYDID_NATIVE_LOG=1` prints whether the material was applied.
 
@@ -261,8 +265,9 @@ screenshots here, which are captured from the app's own framebuffer.
 katydid builds against three sibling checkouts, side by side with it:
 
 - [`../rime`](https://github.com/alleato-llc/rime), the GUI component kit.
-  It needs the macOS themes, native-shaped controls, window chrome and test
-  harness (rime commit `7360228` or later).
+  It needs the macOS appearance and accent colors, native-shaped controls,
+  the drawn title bar, window chrome and test harness (rime commit `06bf488`
+  or later).
 - [`../dorado`](https://github.com/alleato-llc/dorado) and
   [`../foxtrot`](https://github.com/alleato-llc/foxtrot), for their ciphers.
 

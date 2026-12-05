@@ -12,8 +12,10 @@ use iced::widget::text_editor;
 use katydid_core::{Cipher, Compression, Format, Mode};
 use katydid_fixtures::{encode, ImageFormat, Rgba, RgbaImage, TempDir};
 use katydid_gui::app::{CostChoice, Job, NoteInput, Tone};
-use katydid_gui::{view, App, Dialogs, Effect, Message, Tab};
+use katydid_gui::look::Look;
+use katydid_gui::{view, App, Dialogs, Effect, Message, Tab, WindowAction};
 use rime::testing::Harness;
+use rime::theme::{Accent, Appearance};
 
 /// A dialog that was shown: its title and, for Save, the suggested path.
 type Asked = (String, Option<PathBuf>);
@@ -90,7 +92,11 @@ impl Session {
                 match effect {
                     Effect::Job(job) => queue.push_back(job.run()),
                     Effect::Copy(text) => self.copied.push(text),
-                    Effect::Shot(_) | Effect::ApplyMaterial(_) | Effect::DragWindow(_) => {}
+                    Effect::Shot(_)
+                    | Effect::HideWindowButtons(_)
+                    | Effect::ApplyMaterial(..)
+                    | Effect::MaterialAppearance(..)
+                    | Effect::Window(..) => {}
                 }
             }
         }
@@ -135,7 +141,11 @@ fn it_opens_on_hide_with_the_engine_defaults() {
     );
     assert_eq!(app.cost.cost(), katydid_core::KdfCost::STANDARD);
     assert_eq!(app.options(), katydid_core::HideOptions::default());
-    assert_eq!(app.theme_name, "System", "follows the OS by default");
+    assert_eq!(
+        (app.appearance, app.accent),
+        (Appearance::System, Accent::Blue),
+        "follows the OS, in macOS's own blue, by default"
+    );
     assert!(app.cover_preview.is_none() && app.working.is_none());
 }
 
@@ -745,85 +755,164 @@ fn only_one_job_runs_at_a_time() {
 }
 
 #[test]
-fn the_system_theme_follows_the_os_appearance() {
+fn the_system_appearance_follows_the_os_and_a_chosen_one_does_not() {
     let mut app = App::new(Box::new(Script::default()), None);
     assert_eq!(app.palette().bg, rime::theme::MACOS_LIGHT.bg);
     app.step(Message::SystemAppearance(true));
     assert_eq!(app.palette().bg, rime::theme::MACOS_DARK.bg);
-    assert_eq!(app.palette().accent, rime::theme::MACOS_DARK.accent);
     app.step(Message::SystemAppearance(false));
     assert_eq!(app.palette().bg, rime::theme::MACOS_LIGHT.bg);
 
-    // A theme picked by name is not moved by the OS.
-    app.step(Message::Theme("Nord"));
+    // A chosen appearance is not moved by the OS.
+    app.step(Message::Appearance(Appearance::Dark));
+    app.step(Message::SystemAppearance(false));
+    assert_eq!(app.palette().bg, rime::theme::MACOS_DARK.bg);
+    app.step(Message::Appearance(Appearance::Light));
     app.step(Message::SystemAppearance(true));
-    assert_eq!(app.palette().bg, rime::theme::NORD.bg);
+    assert_eq!(app.palette().bg, rime::theme::MACOS_LIGHT.bg);
 
-    // The picker offers System first, then everything rime ships.
-    let names = katydid_gui::app::theme_names();
-    assert_eq!(names[0], "System");
-    assert!(
-        names.contains(&"macOS Light")
-            && names.contains(&"macOS Dark")
-            && names.contains(&"Dracula")
+    // The picker offers the three appearances and nothing of the catalog.
+    assert_eq!(
+        katydid_gui::app::appearance_names(),
+        ["System", "Light", "Dark"]
     );
-    assert_eq!(names.len(), rime::theme::builtin_themes().len() + 1);
 }
 
 #[test]
-fn the_native_material_is_requested_once_the_window_opens_and_used_only_by_the_system_theme() {
+fn the_accent_colours_the_palette_in_either_appearance() {
     let mut app = App::new(Box::new(Script::default()), None);
+    assert_eq!(app.palette().accent, Accent::Blue.color(), "macOS's blue");
+    for appearance in Appearance::ALL {
+        app.step(Message::Appearance(appearance));
+        for accent in Accent::ALL {
+            app.step(Message::Accent(accent));
+            assert_eq!(app.palette().accent, accent.color(), "{accent:?}");
+        }
+    }
+    app.step(Message::Appearance(Appearance::Dark));
+    app.step(Message::Accent(Accent::Teal));
+    assert_eq!(
+        app.palette().bg,
+        rime::theme::MACOS_DARK.bg,
+        "only the accent moves"
+    );
+    assert_eq!(katydid_gui::app::accent_names().len(), Accent::ALL.len());
+}
+
+#[test]
+fn the_material_is_used_in_every_appearance_and_told_which() {
+    let mut app = App::new(Box::new(Script::default()), None);
+    app.step(Message::Appearance(Appearance::Dark));
     assert!(
         !app.translucent(),
         "opaque until the platform says the material is in place"
     );
 
     let id = iced::window::Id::unique();
+    app.title_bar = true;
     let effects = app.step(Message::WindowOpened(id));
-    assert!(matches!(effects.as_slice(), [Effect::ApplyMaterial(got)] if *got == id));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::HideWindowButtons(a), Effect::ApplyMaterial(b, Some(true))] if *a == id && *b == id
+        ),
+        "the system's buttons go, and the material opens dark"
+    );
 
-    // The platform declined (or this is not macOS): stay opaque.
+    // The platform declined (or this is not macOS): stay opaque, and leave
+    // the material alone.
     app.step(Message::Material(false));
     assert!(!app.translucent());
+    assert!(app.step(Message::Appearance(Appearance::Light)).is_empty());
 
     app.step(Message::Material(true));
-    assert!(app.translucent(), "System theme over the material");
-    // A named theme paints its own background; it must not sit on a pane
-    // whose light or dark tone it does not control.
-    app.step(Message::Theme("Dracula"));
-    assert!(!app.translucent());
-    app.step(Message::Theme("System"));
-    assert!(app.translucent());
+    for (appearance, forced) in [
+        (Appearance::Light, Some(false)),
+        (Appearance::Dark, Some(true)),
+        (Appearance::System, None),
+    ] {
+        let effects = app.step(Message::Appearance(appearance));
+        assert!(app.translucent(), "{appearance:?} over the material");
+        assert!(
+            matches!(effects.as_slice(), [Effect::MaterialAppearance(got, f)] if *got == id && *f == forced),
+            "{appearance:?} tells the material {forced:?}"
+        );
+    }
+    assert!(app.step(Message::Accent(Accent::Red)).is_empty());
+
+    // Without a drawn title bar the system's buttons stay.
+    let mut plain = App::new(Box::new(Script::default()), None);
+    plain.title_bar = false;
+    let effects = plain.step(Message::WindowOpened(id));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::ApplyMaterial(_, None)]
+    ));
 }
 
 #[test]
-fn the_header_drags_the_window_once_there_is_one() {
+fn the_title_bar_drives_the_window_once_there_is_one() {
     let mut app = App::new(Box::new(Script::default()), None);
     assert!(
-        app.step(Message::DragWindow).is_empty(),
+        app.step(Message::Window(WindowAction::Drag)).is_empty(),
         "no window yet, nothing to drag"
     );
     let id = iced::window::Id::unique();
     app.step(Message::WindowOpened(id));
-    let effects = app.step(Message::DragWindow);
-    assert!(matches!(effects.as_slice(), [Effect::DragWindow(got)] if *got == id));
+    for action in [
+        WindowAction::Drag,
+        WindowAction::Close,
+        WindowAction::Minimize,
+        WindowAction::Zoom,
+    ] {
+        let effects = app.step(Message::Window(action));
+        assert!(
+            matches!(effects.as_slice(), [Effect::Window(got, a)] if *got == id && *a == action),
+            "{action:?}"
+        );
+    }
 }
 
 #[test]
-fn the_unified_title_bar_header_still_works_as_a_header() {
-    // With the title bar folded into the header, its controls must keep
-    // taking their own clicks rather than starting a drag.
+fn the_drawn_title_bar_is_clicked_like_a_title_bar() {
+    use rime::widgets::title_bar;
     let mut s = Session::new();
-    s.app.unified_title_bar = true;
+    s.app.title_bar = true;
+    let id = iced::window::Id::unique();
+    s.app.step(Message::WindowOpened(id));
+    let sent = |s: &mut Session, target: &'static str| -> Vec<Effect> {
+        let messages: Vec<Message> = {
+            let mut ui = s.simulate();
+            ui.click(iced::widget::Id::new(target))
+                .unwrap_or_else(|e| panic!("no {target}: {e:?}"));
+            ui.into_messages().collect()
+        };
+        messages.into_iter().flat_map(|m| s.app.step(m)).collect()
+    };
+    for (target, action) in [
+        (title_bar::CLOSE, WindowAction::Close),
+        (title_bar::MINIMIZE, WindowAction::Minimize),
+        (title_bar::ZOOM, WindowAction::Zoom),
+        (title_bar::DRAG, WindowAction::Drag),
+    ] {
+        let effects = sent(&mut s, target);
+        assert!(
+            matches!(effects.as_slice(), [Effect::Window(_, a)] if *a == action),
+            "{target} asks to {action:?}"
+        );
+    }
+    // The header's own controls still take their clicks.
     s.click("Reveal");
     assert_eq!(s.app.tab, Tab::Reveal);
-    s.app.unified_title_bar = false;
+
+    // Where the system's title bar stays, none is drawn.
+    s.app.title_bar = false;
+    assert!(s
+        .simulate()
+        .find(iced::widget::Id::new(title_bar::CLOSE))
+        .is_err());
     s.click("Hide");
     assert_eq!(s.app.tab, Tab::Hide);
-    for unified in [true, false] {
-        s.app.unified_title_bar = unified;
-        assert!(s.shows("katydid") && s.shows("Reveal"), "unified={unified}");
-    }
 }
 
 #[test]
@@ -1160,31 +1249,165 @@ fn the_output_format_follows_the_cover_until_the_user_chooses() {
 }
 
 #[test]
-fn the_theme_is_remembered() {
+fn the_appearance_and_accent_are_remembered() {
     let dir = katydid_fixtures::tempdir().unwrap();
     let file = dir.path().join("nested").join("theme");
+    let open = |file: &Path| {
+        let app = App::new(Box::new(Script::default()), Some(file.to_path_buf()));
+        (app.appearance, app.accent)
+    };
     let mut app = App::new(Box::new(Script::default()), Some(file.clone()));
-    assert_eq!(app.theme_name, "System");
-    let before = app.palette().bg;
-    app.step(Message::Theme("Dracula"));
-    assert_ne!(app.palette().bg, before);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Dracula");
-
     assert_eq!(
-        App::new(Box::new(Script::default()), Some(file.clone())).theme_name,
-        "Dracula"
+        (app.appearance, app.accent),
+        (Appearance::System, Accent::Blue)
     );
-    app.step(Message::Theme("System"));
+    let before = app.palette();
+    app.step(Message::Appearance(Appearance::Dark));
+    app.step(Message::Accent(Accent::RoyalPurple));
+    assert_ne!(app.palette().bg, before.bg);
+    assert_ne!(app.palette().accent, before.accent);
+    assert_eq!(open(&file), (Appearance::Dark, Accent::RoyalPurple));
+
+    app.step(Message::Appearance(Appearance::System));
     assert_eq!(
-        App::new(Box::new(Script::default()), Some(file.clone())).theme_name,
-        "System",
+        open(&file),
+        (Appearance::System, Accent::RoyalPurple),
         "System is a saved choice too"
     );
-    std::fs::write(&file, "Hot Dog Stand\n").unwrap();
+    for (text, expected) in [
+        ("Hot Dog Stand\n", Look::default()),
+        ("", Look::default()),
+        (
+            "appearance = Sepia\naccent = Teal\n",
+            Look {
+                appearance: Appearance::System,
+                accent: Accent::Teal,
+                ..Look::default()
+            },
+        ),
+        (
+            "appearance = Light\naccent = Chartreuse\n",
+            Look {
+                appearance: Appearance::Light,
+                accent: Accent::Blue,
+                ..Look::default()
+            },
+        ),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(
+            open(&file),
+            (expected.appearance, expected.accent),
+            "{text:?} falls back setting by setting"
+        );
+    }
+}
+
+#[test]
+fn the_translucent_background_is_a_setting_that_takes_effect_at_once() {
+    let dir = katydid_fixtures::tempdir().unwrap();
+    let file = dir.path().join("theme");
+    let mut app = App::new(Box::new(Script::default()), Some(file.clone()));
+    assert!(app.translucent_background, "on by default");
+
+    let id = iced::window::Id::unique();
+    let effects = app.step(Message::WindowOpened(id));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::ApplyMaterial(got, _) if *got == id)),
+        "the material is applied once at startup, whatever the setting"
+    );
+    app.step(Message::Material(true));
+    assert!(app.translucent());
+
+    // Off: the window paints its own background over the material, at once.
+    assert!(app.step(Message::Translucent).is_empty());
+    assert!(!app.translucent() && !app.translucent_background);
+    let reopened = App::new(Box::new(Script::default()), Some(file.clone()));
+    assert!(!reopened.translucent_background, "remembered off");
+
+    app.step(Message::Translucent);
+    assert!(app.translucent());
+    let reopened = App::new(Box::new(Script::default()), Some(file.clone()));
+    assert!(reopened.translucent_background, "remembered on");
+
+    // Without the material there is nothing to show through, on or off.
+    let mut bare = App::new(Box::new(Script::default()), None);
+    assert!(!bare.translucent());
+    bare.step(Message::Material(false));
+    assert!(!bare.translucent());
+
+    // A file from before the setting, or a value it cannot read, means on.
+    for text in [
+        "Dracula",
+        "appearance = Dark\naccent = Teal\n",
+        "appearance = Dark\ntranslucent = maybe\n",
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let app = App::new(Box::new(Script::default()), Some(file.clone()));
+        assert!(app.translucent_background, "{text:?}");
+    }
+    std::fs::write(&file, "translucent = false\n").unwrap();
+    let app = App::new(Box::new(Script::default()), Some(file.clone()));
+    assert!(!app.translucent_background);
+    assert_eq!(app.appearance, Appearance::System);
+}
+
+#[test]
+fn the_translucent_background_switch_is_clicked_beside_the_look_pickers() {
+    let mut s = Session::new();
+    assert!(s.shows("Translucent background"));
+    s.click("Translucent background");
+    assert!(!s.app.translucent_background);
+    s.click("Translucent background");
+    assert!(s.app.translucent_background);
+}
+
+#[test]
+fn a_saved_theme_from_before_becomes_the_nearest_appearance() {
+    let dir = katydid_fixtures::tempdir().unwrap();
+    let file = dir.path().join("theme");
+    let mut cases = vec![
+        ("System", Appearance::System),
+        ("macOS Light", Appearance::Light),
+        ("macOS Dark", Appearance::Dark),
+        ("Dracula\n", Appearance::Dark),
+        ("Solarized Light", Appearance::Light),
+        ("GitHub Light", Appearance::Light),
+    ];
+    for (name, _, dark) in rime::theme::builtin_themes() {
+        cases.push((
+            name,
+            if *dark {
+                Appearance::Dark
+            } else {
+                Appearance::Light
+            },
+        ));
+    }
+    for (old, appearance) in cases {
+        std::fs::write(&file, old).unwrap();
+        let app = App::new(Box::new(Script::default()), Some(file.clone()));
+        assert_eq!(
+            (app.appearance, app.accent),
+            (appearance, Accent::Blue),
+            "{old:?}"
+        );
+    }
+    // Choosing anything writes the new form, which reads back. The file
+    // last held "macOS Dark".
+    let mut app = App::new(Box::new(Script::default()), Some(file.clone()));
+    app.step(Message::Accent(Accent::Graphite));
+    let text = std::fs::read_to_string(&file).unwrap();
     assert_eq!(
-        App::new(Box::new(Script::default()), Some(file)).theme_name,
-        "System",
-        "an unknown name falls back"
+        Look::parse(&text),
+        Look {
+            appearance: Appearance::Dark,
+            accent: Accent::Graphite,
+            translucent: true,
+        },
+        "{text:?}"
     );
 }
 
@@ -1366,7 +1589,7 @@ fn an_overfull_note_turns_the_meter_into_a_warning() {
 }
 
 #[test]
-fn every_theme_and_state_builds_and_renders() {
+fn every_appearance_accent_and_state_builds_and_renders() {
     let mut s = Session::new();
     s.pick_cover();
     s.type_note("render me");
@@ -1377,20 +1600,33 @@ fn every_theme_and_state_builds_and_renders() {
     ));
     s.app.reveal_password.push_str("pw");
     s.send(Message::Reveal);
-    for (name, palette, _) in rime::theme::builtin_themes() {
-        s.send(Message::Theme(name));
-        for tab in [Tab::Hide, Tab::Reveal] {
-            s.send(Message::Tab(tab));
-            let mut ui = s.simulate();
-            let snapshot = ui.snapshot(&palette.iced_theme(*name));
-            assert!(snapshot.is_ok(), "{name} {tab:?} failed to render");
+    for title_bar in [true, false] {
+        s.app.title_bar = title_bar;
+        for appearance in Appearance::ALL {
+            s.send(Message::Appearance(appearance));
+            for accent in Accent::ALL {
+                s.send(Message::Accent(accent));
+                for tab in [Tab::Hide, Tab::Reveal, Tab::Remove] {
+                    s.send(Message::Tab(tab));
+                    let mut ui = s.simulate();
+                    let snapshot = ui.snapshot(&s.app.palette().surface_theme(s.app.theme_name()));
+                    assert!(
+                        snapshot.is_ok(),
+                        "{appearance:?} {accent:?} {tab:?} failed to render"
+                    );
+                }
+            }
         }
     }
     if let Ok(path) = std::env::var("KATYDID_TEST_SNAPSHOT") {
+        // As the window opens on macOS: its own title bar, in the default look.
+        s.app.title_bar = true;
+        s.send(Message::Appearance(Appearance::System));
+        s.send(Message::Accent(Accent::Blue));
         s.send(Message::Tab(Tab::Hide));
         let mut ui = s.simulate();
         let _ = ui
-            .snapshot(&s.app.palette().iced_theme(s.app.theme_name))
+            .snapshot(&s.app.palette().surface_theme(s.app.theme_name()))
             .unwrap()
             .matches_image(path);
     }
@@ -1466,6 +1702,17 @@ fn every_dropdown_opens_and_selects_by_clicking() {
         Mode::Robust,
         "AVIF's first mode is the lossy one"
     );
+    // The window's look: the appearance and the accent, as a person picks
+    // them in the header.
+    for (index, appearance) in Appearance::ALL.into_iter().enumerate().rev() {
+        s.pick_under("Appearance", index);
+        assert_eq!(s.app.appearance, appearance, "option {index}");
+    }
+    for (index, accent) in Accent::ALL.into_iter().enumerate().rev() {
+        s.pick_under("Accent color", index);
+        assert_eq!(s.app.accent, accent, "option {index}");
+        assert_eq!(s.app.palette().accent, accent.color());
+    }
 }
 
 #[test]
