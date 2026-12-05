@@ -272,8 +272,6 @@ pub enum Effect {
     Copy(String),
     /// Hand an event to the screenshot harness.
     Shot(shot::Event),
-    /// Hide the system's window buttons: the app draws its own title bar.
-    HideWindowButtons(iced::window::Id),
     /// Ask the platform for the native window material, and make it light
     /// (`Some(false)`), dark (`Some(true)`) or as the system is (`None`).
     ApplyMaterial(iced::window::Id, Option<bool>),
@@ -709,9 +707,6 @@ impl App {
             Message::WindowOpened(id) => {
                 self.window = Some(id);
                 let mut effects = Vec::new();
-                if self.title_bar {
-                    effects.push(Effect::HideWindowButtons(id));
-                }
                 // The harness captures the framebuffer, where a background
                 // left to the OS would simply be missing.
                 if self.shot.is_none() {

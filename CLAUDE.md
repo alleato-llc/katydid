@@ -45,8 +45,8 @@ code is arranged and what must stay true.
   translucent (the material stays applied when it is off, painted over), and
   the file that remembers them
   (it still reads the theme name older builds saved). On macOS the window
-  draws its own title bar (rime's `title_bar`, the icon at its right) and the
-  system's buttons are hidden. `native.rs` sets up the macOS
+  draws its own title bar (rime's `title_bar`, the icon at its right), with
+  the system's own buttons kept over its left end. `native.rs` sets up the macOS
   window chrome, background material (in every appearance, told light or
   dark to match a chosen one) and Dock icon (no-ops elsewhere)
   through rime's `native` feature, which holds the AppKit calls and their
@@ -82,7 +82,7 @@ The GUI's look comes from rime, and changes to it belong there: the macOS
 palettes with `Appearance` and `Accent`, `Palette::surface_theme`, the
 control shapes (segmented, toggle, stepper, slider, the capped `select`), the
 title bar, the window chrome and material (`rime::native`), and the headless
-test harness (`rime::testing`). katydid needs rime at commit `06bf488` or
+test harness (`rime::testing`). katydid needs rime at commit `03466c0` or
 later. Update the README's rime note when that floor moves.
 
 ## Gate

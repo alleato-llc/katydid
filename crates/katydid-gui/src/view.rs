@@ -74,10 +74,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
     let mut window = column![];
     // The window's own title bar, where the system's is hidden (macOS): its
-    // buttons, its name, its icon, and room to drag it by. Over the material
-    // it paints nothing, so the pane runs to the top edge with no seam.
+    // name, its icon, room to drag it by, and room for the system's own
+    // buttons. Over the material it paints nothing, so the window's tint
+    // runs to the top edge with no seam.
     if app.title_bar {
-        let mut bar = title_bar("katydid").translucent(translucent);
+        let mut bar = title_bar("katydid")
+            .translucent(translucent)
+            .system_buttons(true);
         if let Some(icon) = crate::icon::mark() {
             bar = bar.icon(icon).icon_place(IconPlace::End);
         }
@@ -99,10 +102,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
             concat!("katydid ", env!("CARGO_PKG_VERSION")),
         ));
     container(window)
-        // Under the native material the window paints no background at all: the
-        // frosted pane behind the content is the background.
+        // Under the native material the window paints its colour partly
+        // see-through, so the frost shows but keeps the palette's tone.
         .style(move |_theme| container::Style {
-            background: (!translucent).then(|| p.bg.into()),
+            background: Some(if translucent { p.window_tint() } else { p.bg }.into()),
             ..container::Style::default()
         })
         .into()

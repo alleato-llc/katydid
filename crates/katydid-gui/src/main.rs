@@ -65,9 +65,6 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
                 Some(shot) => shot::handle(shot, event),
                 None => Task::none(),
             },
-            Effect::HideWindowButtons(id) => {
-                iced::window::run(id, |window| native::hide_window_buttons(window)).discard()
-            }
             // The window has opened: the app is running and this callback is on
             // the main thread, which is what AppKit needs for both.
             Effect::ApplyMaterial(id, dark) => iced::window::run(id, move |window| {

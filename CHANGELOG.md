@@ -65,7 +65,9 @@ carrier puts its bits, and the error correction.
   only under System, and turns light or dark to match a chosen one. A
   "Translucent background" switch, on by default, turns it off for an
   opaque window.
-- On macOS the window draws its own title bar, with its buttons and the
-  app's icon, in place of the system's traffic lights over the header.
+- On macOS the window draws its own title bar, with the system's own
+  buttons at its left and the app's icon at its right. The material is
+  tinted with the window's color, so a dark window stays dark over a light
+  desktop.
 - A wrong password takes about a second to report, since every preset is
   tried. A note hidden at strong takes as long to open.

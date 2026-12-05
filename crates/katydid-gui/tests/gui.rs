@@ -93,7 +93,6 @@ impl Session {
                     Effect::Job(job) => queue.push_back(job.run()),
                     Effect::Copy(text) => self.copied.push(text),
                     Effect::Shot(_)
-                    | Effect::HideWindowButtons(_)
                     | Effect::ApplyMaterial(..)
                     | Effect::MaterialAppearance(..)
                     | Effect::Window(..) => {}
@@ -814,9 +813,9 @@ fn the_material_is_used_in_every_appearance_and_told_which() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::HideWindowButtons(a), Effect::ApplyMaterial(b, Some(true))] if *a == id && *b == id
+            [Effect::ApplyMaterial(b, Some(true))] if *b == id
         ),
-        "the system's buttons go, and the material opens dark"
+        "the material opens dark, and the system's buttons stay"
     );
 
     // The platform declined (or this is not macOS): stay opaque, and leave
@@ -889,16 +888,16 @@ fn the_drawn_title_bar_is_clicked_like_a_title_bar() {
         };
         messages.into_iter().flat_map(|m| s.app.step(m)).collect()
     };
-    for (target, action) in [
-        (title_bar::CLOSE, WindowAction::Close),
-        (title_bar::MINIMIZE, WindowAction::Minimize),
-        (title_bar::ZOOM, WindowAction::Zoom),
-        (title_bar::DRAG, WindowAction::Drag),
-    ] {
-        let effects = sent(&mut s, target);
+    let effects = sent(&mut s, title_bar::DRAG);
+    assert!(
+        matches!(effects.as_slice(), [Effect::Window(_, WindowAction::Drag)]),
+        "the bar drags the window"
+    );
+    // The buttons are the system's own, not drawn.
+    for button in [title_bar::CLOSE, title_bar::MINIMIZE, title_bar::ZOOM] {
         assert!(
-            matches!(effects.as_slice(), [Effect::Window(_, a)] if *a == action),
-            "{target} asks to {action:?}"
+            s.simulate().find(iced::widget::Id::new(button)).is_err(),
+            "{button} drawn"
         );
     }
     // The header's own controls still take their clicks.

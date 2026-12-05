@@ -251,11 +251,11 @@ container (which may be a note), or that nothing shows. The last is not
 "nothing is there": a note in the pixels under a password cannot be
 detected without it.
 
-On macOS the window draws its own title bar, in the app's colors, with its
-close, minimize and zoom buttons and the app's icon; drag it to move the
-window, double-click it to zoom. The window background, title bar included,
-is the system's own frosted material rather than a painted color, made light
-or dark to match the appearance. Turn "Translucent background" off for a
+On macOS the window draws its own title bar, in the app's colors, with the
+system's close, minimize and zoom buttons and the app's icon; drag it to move
+the window, double-click it to zoom. The window background, title bar
+included, is the system's own frosted material, tinted with the window's
+color and made light or dark to match the appearance. Turn "Translucent background" off for a
 painted, opaque window; it changes at once. The material does not appear in the
 screenshots here, which are captured from the app's own framebuffer.
 `KATYDID_NATIVE_LOG=1` prints whether the material was applied.
@@ -266,7 +266,7 @@ katydid builds against three sibling checkouts, side by side with it:
 
 - [`../rime`](https://github.com/alleato-llc/rime), the GUI component kit.
   It needs the macOS appearance and accent colors, native-shaped controls,
-  the drawn title bar, window chrome and test harness (rime commit `06bf488`
+  the drawn title bar, window chrome and test harness (rime commit `03466c0`
   or later).
 - [`../dorado`](https://github.com/alleato-llc/dorado) and
   [`../foxtrot`](https://github.com/alleato-llc/foxtrot), for their ciphers.
