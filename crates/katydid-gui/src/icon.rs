@@ -3,8 +3,8 @@
 //!
 //! rime's `app-icon` feature draws it. It appears in three places: the window icon (title bar and task switcher
 //! on Windows and Linux; macOS takes no icon from a window), the Dock on
-//! macOS (`native::set_dock_icon`, which needs it as PNG), and beside the
-//! name in the window's header.
+//! macOS (`native::set_dock_icon`, which needs it as PNG), and at the far
+//! right of the window's own title bar.
 
 use std::sync::LazyLock;
 
@@ -31,12 +31,10 @@ pub fn png(size: u32) -> Option<Vec<u8>> {
     rime::app_icon::png(SVG, size)
 }
 
-/// Side of the header's mark, in logical pixels.
-pub const MARK: f32 = 24.0;
-
-/// The header's mark, drawn once.
+/// The title bar's icon, drawn once and kept (every new handle is a new
+/// upload).
 pub fn mark() -> Option<image::Handle> {
     static MARK_HANDLE: LazyLock<Option<image::Handle>> =
-        LazyLock::new(|| rime::app_icon::handle(SVG, MARK));
+        LazyLock::new(|| rime::app_icon::handle(SVG, rime::widgets::title_bar::ICON));
     MARK_HANDLE.clone()
 }

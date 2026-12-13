@@ -1,20 +1,27 @@
 //! The window, drawn from [`App`]. Layout only: every decision about what is
 //! valid or visible is the app's, asked through its methods.
 
-use iced::widget::{
-    column, container, mouse_area, row, scrollable, text, text_editor, Column, Space,
-};
+use iced::widget::{column, container, row, scrollable, text, text_editor, Column, Space};
 use iced::{Alignment, Border, Color, Element, Length};
 use katydid_core::{report, Cipher, Compression, Format, Mode, NoteKind, Probe};
 use rime::format::grouped;
 use rime::theme::{self, Palette};
 use rime::widgets::{
     button, card, checkerboard, image_view, labeled, meter, path_field, pill, section,
-    secure_input, segmented, select, slider, stat, status_bar, stepper, toggle, Scaling,
+    secure_input, segmented, select, slider, stat, status_bar, stepper, title_bar, toggle,
+    IconPlace, Scaling,
 };
 
-use crate::app::{theme_names, App, CostChoice, Feedback, Message, NoteInput, Preview, Tab, Tone};
-use crate::native;
+use crate::app::{
+    accent_names, appearance_names, App, CostChoice, Feedback, Message, NoteInput, Preview, Tab,
+    Tone, WindowAction,
+};
+use crate::look;
+
+/// Width of each of the header's two look pickers (appearance, accent).
+const LOOK_PICKER: f32 = 130.0;
+/// The room between them.
+const LOOK_GAP: f32 = 12.0;
 
 /// Fraction of capacity past which the meter turns to the warning colour.
 const NEARLY_FULL: f32 = 0.85;
@@ -25,20 +32,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     // Every rime component below reads its colours from this scope.
     let _scope = theme::enter(p);
 
-    let mut header = row![].spacing(12).align_y(Alignment::Center);
-    if app.unified_title_bar {
-        // The traffic lights float over the header's left end.
-        header = header.push(Space::new().width(native::TRAFFIC_LIGHTS));
-    }
-    // The app's icon beside its name, as the landing page shows it.
-    if let Some(mark) = crate::icon::mark() {
-        header = header.push(
-            iced::widget::image(mark)
-                .width(crate::icon::MARK)
-                .height(crate::icon::MARK),
-        );
-    }
-    let header = header
+    let header = row![]
+        .spacing(12)
+        .align_y(Alignment::Center)
         .push(text("katydid").size(22).color(p.ink))
         .push(text("hide notes in images").size(13).color(p.muted))
         .push(Space::new().width(Length::Fill))
@@ -52,15 +48,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             Message::Tab,
         ))
         .push(Space::new().width(Length::Fill))
-        .push(select(theme_names(), Some(app.theme_name), Message::Theme));
-    // With no system title bar, the header is where the window is dragged
-    // from. Its controls take their own presses first; only a press on the
-    // empty space reaches this.
-    let header: Element<'_, Message> = if app.unified_title_bar {
-        mouse_area(header).on_press(Message::DragWindow).into()
-    } else {
-        header.into()
-    };
+        .push(look_settings(app));
 
     let (form, side) = match app.tab {
         Tab::Hide => (hide_form(app, p), hide_side(app, p)),
@@ -84,18 +72,93 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Some(Tab::Remove) => "Removing the note\u{2026}",
         None => "Ready",
     };
-    container(column![
-        container(column![header, body].spacing(16))
-            .padding(18)
-            .height(Length::Fill),
-        status_bar(status, concat!("katydid ", env!("CARGO_PKG_VERSION"))),
-    ])
-    // Under the native material the window paints no background at all: the
-    // frosted pane behind the content is the background.
-    .style(move |_theme| container::Style {
-        background: (!translucent).then(|| p.bg.into()),
-        ..container::Style::default()
-    })
+    let mut window = column![];
+    // The window's own title bar, where the system's is hidden (macOS): its
+    // name, its icon, room to drag it by, and room for the system's own
+    // buttons. Over the material it paints nothing, so the window's tint
+    // runs to the top edge with no seam.
+    if app.title_bar {
+        let mut bar = title_bar("katydid")
+            .translucent(translucent)
+            .system_buttons(true);
+        if let Some(icon) = crate::icon::mark() {
+            bar = bar.icon(icon).icon_place(IconPlace::End);
+        }
+        window = window.push(
+            bar.on_drag(Message::Window(WindowAction::Drag))
+                .on_close(Message::Window(WindowAction::Close))
+                .on_minimize(Message::Window(WindowAction::Minimize))
+                .on_zoom(Message::Window(WindowAction::Zoom)),
+        );
+    }
+    let window = window
+        .push(
+            container(column![header, body].spacing(16))
+                .padding(18)
+                .height(Length::Fill),
+        )
+        .push(status_bar(
+            status,
+            concat!("katydid ", env!("CARGO_PKG_VERSION")),
+        ));
+    container(window)
+        // Under the native material the window paints its colour partly
+        // see-through, so the frost shows but keeps the palette's tone.
+        .style(move |_theme| container::Style {
+            background: Some(
+                if translucent {
+                    p.window_tint(app.translucency())
+                } else {
+                    p.bg
+                }
+                .into(),
+            ),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// The window's look, at the header's right: the appearance and accent
+/// pickers side by side, the translucency's slider under them.
+fn look_settings(app: &App) -> Element<'_, Message> {
+    let translucency = app.translucency();
+    let appearance = container(labeled(
+        "Appearance",
+        select(
+            appearance_names(),
+            Some(app.appearance.name()),
+            |name: &'static str| {
+                Message::Appearance(look::appearance_named(name).unwrap_or_default())
+            },
+        )
+        .width(Length::Fill),
+    ))
+    .width(LOOK_PICKER);
+    let accent = container(labeled(
+        "Accent color",
+        select(
+            accent_names(),
+            Some(app.accent.name()),
+            |name: &'static str| Message::Accent(look::accent_named(name).unwrap_or_default()),
+        )
+        .width(Length::Fill),
+    ))
+    .width(LOOK_PICKER);
+    column![
+        row![appearance, accent].spacing(LOOK_GAP),
+        labeled(
+            "Translucency",
+            slider(
+                "",
+                0.0..=1.0,
+                translucency,
+                format!("{:.0}%", translucency * 100.0),
+                Message::Translucency,
+            ),
+        ),
+    ]
+    .spacing(8)
+    .width(2.0 * LOOK_PICKER + LOOK_GAP)
     .into()
 }
 

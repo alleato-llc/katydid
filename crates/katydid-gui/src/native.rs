@@ -4,14 +4,21 @@
 //! adds katydid's icon and its log line.
 //!
 //! On macOS the window is created transparent with a full-size content view
-//! and an invisible title bar, so the app draws right up to the top edge
-//! with the traffic lights floating over it. [`apply_material`] then puts a
-//! system visual-effect view behind the content. The app paints no window
-//! background of its own while that is in place (see `view`).
+//! and an invisible title bar: the app draws its own title bar, rime's
+//! `title_bar`, right at the top edge, with the system's own buttons left
+//! floating over its left end. [`apply_material`] then puts a system
+//! visual-effect view behind the content, which [`set_material_appearance`]
+//! makes light or dark to match a chosen appearance. While that is in place
+//! the app paints its window colour partly see-through over it (rime's
+//! `Palette::window_tint`, see `view`).
 
 use iced::window;
 
-pub use rime::native::{TRAFFIC_LIGHTS, UNIFIED_TITLE_BAR};
+pub use rime::native::set_material_appearance;
+
+/// Whether the window draws its own title bar: where the system's is hidden,
+/// which is macOS. Elsewhere the system's decorations stay.
+pub const TITLE_BAR: bool = cfg!(target_os = "macos");
 
 /// The window settings: size and icon everywhere, plus the transparent,
 /// full-size content window on macOS. `plain` asks for an ordinary opaque

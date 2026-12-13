@@ -14,8 +14,9 @@
 
 pub mod app;
 pub mod icon;
+pub mod look;
 pub mod native;
 pub mod shot;
 pub mod view;
 
-pub use app::{App, Dialogs, Effect, Message, Tab};
+pub use app::{App, Dialogs, Effect, Message, Tab, WindowAction};

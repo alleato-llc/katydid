@@ -19,6 +19,10 @@ are in [web/CLAUDE.md](CLAUDE.md). Format:
 
 ### Changed
 
+- The screenshots show the macOS look (the drawn title bar, Appearance,
+  Accent color and Translucency). The desktop card mentions the accent
+  color and the translucency slider.
+
 - Examples follow the new default: a PNG cover writes `photo-copy.png`. The
   desktop card mentions drag and drop and the Reveal tab's hint.
 

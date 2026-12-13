@@ -39,8 +39,16 @@ code is arranged and what must stay true.
 - `crates/katydid-tui`: `App` is plain state (keys in, frame out); `run` is
   the terminal loop.
 - `crates/katydid-gui`: `App::step` is a pure transition returning `Effect`s;
-  `main.rs` turns effects into iced tasks. `native.rs` sets up the macOS
-  window chrome, background material and Dock icon (no-ops elsewhere)
+  `main.rs` turns effects into iced tasks. `look.rs` is the window's look:
+  rime's `Appearance` (System, Light, Dark) and `Accent`, the one macOS look
+  the house apps share (no theme catalog), how translucent the background is
+  (a percentage, or the palette's own amount; the material stays applied at
+  0, painted over), and the file that remembers them
+  (it still reads the theme name, and the on/off switch, older builds saved). On macOS the window
+  draws its own title bar (rime's `title_bar`, the icon at its right), with
+  the system's own buttons kept over its left end. `native.rs` sets up the macOS
+  window chrome, background material (in every appearance, told light or
+  dark to match a chosen one) and Dock icon (no-ops elsewhere)
   through rime's `native` feature, which holds the AppKit calls and their
   `unsafe`; the GUI crate forbids it. `icon.rs` draws the app icon, through
   rime's `app-icon` feature, from `web/public/favicon.svg`, embedded so the
@@ -73,10 +81,11 @@ Sibling path dependencies: `../dorado/rust/crates/dorado-engine`,
 time, never linked: `libjxl`.
 
 The GUI's look comes from rime, and changes to it belong there: the macOS
-palettes, `Palette::surface_theme`, and the control shapes (segmented, toggle,
-stepper, slider, the capped `select`), the window chrome and material
-(`rime::native`), and the headless test harness (`rime::testing`). katydid
-needs rime at commit `7360228` or later. Update the README's rime note when that floor moves.
+palettes with `Appearance` and `Accent`, `Palette::surface_theme`, the
+control shapes (segmented, toggle, stepper, slider, the capped `select`), the
+title bar, the window chrome and material (`rime::native`), and the headless
+test harness (`rime::testing`). katydid needs rime at commit `65f9d8d` or
+later. Update the README's rime note when that floor moves.
 
 ## Gate
 
