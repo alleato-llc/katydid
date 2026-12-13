@@ -21,7 +21,7 @@ one matching its theme, and the repository README uses two of the same files.
 They are generated, not taken by hand:
 
 ```
-../scripts/screenshots.sh   # macOS; rebuilds all four from a generated image
+../scripts/screenshots.sh [photo]   # macOS; rebuilds all four, from the photo or a generated image
 ```
 
 Run it whenever the window changes. The terminal UI on the page is text, copied

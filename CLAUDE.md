@@ -218,9 +218,11 @@ components *look* is pinned by rime's own golden images, not here.
 - Be honest about limits (AVIF and JPEG have no LSB mode, PNG and TIFF
   have no `robust`; `robust` survives one encode).
 - No sample images are committed. `crates/katydid-core/examples/sample_cover.rs`
-  draws one deterministically, and `scripts/screenshots.sh` uses it to rebuild
+  draws one deterministically. `scripts/screenshots.sh [photo]` rebuilds
   the four app screenshots in `web/public/screenshots/` (used by the landing
-  page and, two of them, by the README; run it when the window changes).
+  page and, two of them, by the README; run it when the window changes) from
+  the photo given, copied under `target/sample/`, or from the generated cover
+  without one. The published captures show the maintainer's own photo.
   Never commit a capture of a third-party image or one showing a
   home-directory path; the script captures from `target/sample/` with relative
   paths for that reason.

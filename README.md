@@ -284,15 +284,16 @@ cargo test --workspace         # engine, CLI, TUI and GUI suites
 CI (`.github/workflows/ci.yml`) runs format, clippy and the tests on macOS,
 and builds the landing page.
 
-No image to hand? This draws one (a generated dusk landscape, the picture in
-the screenshots above):
+No image to hand? This draws one (a generated dusk landscape):
 
 ```sh
 cargo run -p katydid-core --example sample_cover -- target/sample/dusk.png
 ```
 
-`scripts/screenshots.sh` rebuilds the app screenshots from it (used here and
-on the landing page).
+`scripts/screenshots.sh` rebuilds the app screenshots (used here and on the
+landing page): `scripts/screenshots.sh photo.jpg` shows your photo in them,
+and without one it uses this generated image. The photo is copied under
+`target/sample/`, never into the repository.
 
 The icon (a katydid hiding among leaves) has one source,
 `web/public/favicon.svg`: the landing page serves it, and the desktop app
