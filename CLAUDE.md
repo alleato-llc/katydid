@@ -111,6 +111,30 @@ For GUI changes also look at it: `KATYDID_SHOT=/tmp/x.png cargo run -p
 katydid-gui` (options in `crates/katydid-gui/src/shot.rs`). How rime's
 components *look* is pinned by rime's own golden images, not here.
 
+## Releases
+
+The desktop app ships from `.github/workflows/release.yml`, modelled on
+soroban's Rust track and driven by salpa with `salpa-release.yaml` (run with
+`--config`; `salpa.yaml` is the page's deploy): a signed, notarized universal
+`katydid.dmg`, and portable `katydid-gui-<os>-<arch>` binaries for Linux and
+Windows (x86-64 and ARM64), on one `rust-vX.Y.Z` GitHub release. Every push
+to `main` that touches the Rust code (`crates/`, `Cargo.*`) cuts one (patch
+bump; `#minor` or `#major` in the head commit's message bumps more), so put
+`[skip ci]` in a commit there that should not, and write the change in
+`CHANGELOG.md` in the same commit. The macOS leg needs the five Apple signing
+secrets on the repository (the workflow's header names them); the run checks
+for them before it tags anything.
+
+A release links dav1d statically: `scripts/dav1d.sh` builds it (fused arm64
+and x86_64 on macOS) and prints the `SYSTEM_DEPS_DAV1D_*` variables that make
+dav1d-sys link it, so no download needs dav1d installed. Development and CI
+still link Homebrew's shared copy. libjxl stays a run-time load, and the
+signed macOS app cannot load one it did not sign (the hardened runtime's
+library validation), so that download writes no JPEG XL; the README says so.
+The release ends by redeploying the page, whose download links
+(`web/src/lib/releases.ts`) come from the newest release. The bundle's icon is
+`crates/katydid-gui/packaging/AppIcon.icns`; `scripts/icon.sh` redraws it.
+
 ## Invariants
 
 - **Frontends do not decide anything.** A frontend maps its input to a

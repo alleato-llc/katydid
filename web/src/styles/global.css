@@ -184,6 +184,15 @@ header.site nav a {
   flex-wrap: wrap;
 }
 
+/* The download island's note: always a line of its own, after every button
+   in the row, including ones that follow the island. */
+.cta .download-note {
+  order: 10;
+  flex-basis: 100%;
+  text-align: center;
+  margin: 0.2rem 0 0;
+}
+
 .btn {
   display: inline-block;
   padding: 0.6rem 1.2rem;

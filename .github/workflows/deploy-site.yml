@@ -5,8 +5,10 @@ name: Deploy site
 # changed, the path filter means this workflow never starts: no build, no
 # deploy, nothing.
 #
-# Katydid ships no binaries and cuts no releases yet, so there is no `release:`
-# trigger and no build-time download-link resolution: the page is content only.
+# The page resolves its download links when it is built (web/src/lib/
+# releases.ts), from the newest rust-v* release. release.yml starts this
+# workflow by hand once every leg of a release has uploaded, because a release
+# created with the workflow's own token starts no `release:` trigger.
 #
 # salpa (github.com/alleato-llc/salpa, a private house release tool pulled from
 # ghcr) owns the deploy: `salpa deploy` builds web/ (npm) and syncs web/dist to
@@ -83,4 +85,9 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Deploy
+        # The token lifts the Releases API's unauthenticated rate limit for the
+        # build-time link lookup; without it the links still work, and fall
+        # back to the Releases page on any failure.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: salpa deploy # npm build web/ -> sync web/dist -> invalidate CloudFront

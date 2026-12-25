@@ -20,6 +20,16 @@ carrier puts its bits, and the error correction.
 
 **Image format: breaking.** Notes hidden by earlier builds no longer read.
 
+### Added
+
+- Releases: the desktop app ships as a signed, notarized universal macOS
+  `katydid.dmg` and portable Linux and Windows binaries (x86-64 and ARM64),
+  built and published by salpa (`salpa-release.yaml`,
+  `.github/workflows/release.yml`), with dav1d linked in statically. The
+  signed macOS app cannot load libjxl, so it writes no JPEG XL. A release
+  build on Windows opens no console window behind the app.
+- The landing page's hero offers the download for the visitor's platform.
+
 ### Security
 
 - A password guess now costs the Argon2id preset the note was hidden with.

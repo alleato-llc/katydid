@@ -1,0 +1,40 @@
+# Release config for salpa (github.com/alleato-llc/salpa): the desktop app,
+# katydid-gui. .github/workflows/release.yml runs it from the repo root (the
+# cargo workspace) with `salpa --config salpa-release.yaml` on each platform
+# of its matrix. The landing page's deploy config is salpa.yaml, beside it.
+#
+# One config, every leg: salpa's rust recipe signs and notarizes only on macOS
+# (one universal dmg) and ships a bare per-platform binary everywhere else
+# (katydid-gui-<os>-<arch>[.exe], a name with no version in it). salpa looks
+# for the binary at target/release/, which is why it runs at the workspace
+# root.
+#
+# AVIF decoding needs dav1d, which a downloaded app cannot expect to find, so
+# the workflow builds it as a static library first (scripts/dav1d.sh) and
+# links it in.
+ecosystem: rust
+product: katydid
+tag_prefix: rust-v # this repo's release namespace (rust-vX.Y.Z)
+
+# The release's gate (the workflow's test job runs `salpa test`): the same
+# workspace tests CI runs.
+test:
+  workspace: "cargo test --workspace"
+
+build:
+  bin: katydid-gui # the crate's binary; the product names the .app and dmg
+  bundle_id: com.alleato.katydid
+  icon: crates/katydid-gui/packaging/AppIcon.icns # scripts/icon.sh draws it
+  universal: true # both Mac arches, lipo-fused: one notarized dmg for every Mac
+  sign: "Developer ID Application" # macOS only; ignored on the other legs
+  notarize: true
+  staple: true
+  package: dmg
+
+publish:
+  github: true # attach each leg's artifact to the rust-v<version> release
+  # No `latest:`: it copies each artifact to its name without the version,
+  # and the portable binaries' names have none, so the copy would land on
+  # itself and fail those legs. The workflow uploads the dmg a second time as
+  # katydid.dmg instead, so every download has a name that stays the same
+  # from release to release, which the landing page links.

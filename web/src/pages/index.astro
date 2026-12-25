@@ -1,5 +1,12 @@
 ---
 import Layout from "../layouts/Layout.astro";
+import Download from "../components/Download.tsx";
+import { resolveDownloads } from "../lib/releases";
+
+// The desktop app's download links, from the newest release, resolved at
+// build time and handed to the <Download> island, which picks one for the
+// visitor's platform.
+const downloads = await resolveDownloads();
 
 // The single source for the repository URL. Update it here once it is published.
 const REPO = "https://github.com/alleato-llc/katydid";
@@ -141,12 +148,12 @@ const ciphers = [
         A katydid is the insect that looks like a leaf. This one hides text or a
         whole file of any kind inside a WebP, AVIF, PNG, JPEG, TIFF or JPEG XL image, encrypted under a password, in
         one of three ways that trade capacity against what the image can go
-        through afterwards. One engine, with a command line, a terminal UI and
-        a desktop window on top.
+        through afterwards. One engine, with a desktop app for macOS, Windows
+        and Linux, a command line and a terminal UI on top.
       </p>
-      <div class="cta">
-        <a class="btn primary" href={REPO}>View the source</a>
-        <a class="btn ghost" href={`${REPO}/blob/main/README.md`}>Read the docs</a>
+      <div class="cta" id="download">
+        <Download client:load {...downloads} />
+        <a class="btn ghost" href={REPO}>View the source</a>
       </div>
 
       <div class="shot-frame">

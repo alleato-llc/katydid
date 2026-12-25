@@ -1,0 +1,340 @@
+name: Release
+
+# The desktop app's release, modelled on soroban's Rust track. salpa
+# (github.com/alleato-llc/salpa, the house release tool, pulled from ghcr) owns
+# version -> test -> build -> sign/notarize -> publish, as salpa-release.yaml
+# says. The app is cross-platform, so the build fans out over a runner
+# matrix; each leg pulls the salpa binary for its own platform and runs it
+# from the repo root (the cargo workspace).
+#
+# Deliverables, attached to one GitHub release, rust-vX.Y.Z:
+#   katydid-<version>.dmg, and the same file as katydid.dmg: a signed,
+#     notarized universal macOS app (one for every Mac)
+#   katydid-gui-linux-x86_64, katydid-gui-linux-arm64,
+#   katydid-gui-windows-x86_64.exe, katydid-gui-windows-arm64.exe:
+#     portable, unsigned binaries
+# The names without a version stay the same from release to release; the
+# landing page (web/src/lib/releases.ts) links them.
+#
+# AVIF decoding links dav1d. CI links Homebrew's shared copy, which a
+# downloaded app cannot count on, so every build leg first builds dav1d as a
+# static library (scripts/dav1d.sh, which prints the SYSTEM_DEPS_DAV1D_*
+# variables that make dav1d-sys link it) and links it in. libjxl is never
+# linked: the app loads it at run time if it is installed.
+#
+# Versioning is salpa's rust-v* sequence: the patch is bumped on every
+# release; #minor or #major in the head commit's message bumps more.
+#
+# Trigger: a push to main that touches the Rust code (crates/, Cargo.*, the
+# release config, or this file), and by hand. Put [skip ci] in a commit that
+# touches those but should not cut a release (docs, a changelog edit, tests
+# only). The page deploys on its own (deploy-site.yml), and again at the end
+# of each release, to pick up the new links.
+#
+# katydid depends on three public sibling repositories by relative path
+# (../rime, ../dorado, ../foxtrot), so every job checks all four out side by
+# side, as ci.yml does.
+#
+# Secrets: the macOS leg signs and notarizes, and needs five repository
+# secrets (BUILD_CERTIFICATE_BASE64, P12_PASSWORD, APPLE_ID,
+# APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID; see soroban's docs/RELEASING.md
+# for what each holds). They are in `env:` on that job only: the Linux and
+# Windows runners never receive them. The test job checks that they are set
+# before anything is tagged, so a missing secret fails the run before it
+# creates a half-filled release. The private salpa binary is pulled with
+# only the workflow's own token and `packages: read` (the salpa package
+# grants this repository read access).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "salpa-release.yaml"
+      - "scripts/dav1d.sh"
+      - ".github/workflows/release.yml"
+
+permissions:
+  contents: write # create the release and upload to it
+  packages: read # pull the private salpa binary from ghcr
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  SALPA_VERSION: "0.1.13" # pinned salpa release on ghcr (bump deliberately)
+  RUST_TOOLCHAIN: "1.99.1" # the same pin as ci.yml
+
+jobs:
+  # The gate: the workspace tests, through salpa (rust/salpa.yaml), on macOS
+  # like CI. And the signing secrets, checked before anything is published.
+  test:
+    name: Tests
+    runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # The GUI tests render the real widget tree in software, as in ci.yml.
+      ICED_TEST_BACKEND: tiny-skia
+    steps:
+      - name: Signing secrets are set
+        env:
+          HAVE_CERT: ${{ secrets.BUILD_CERTIFICATE_BASE64 != '' }}
+          HAVE_P12: ${{ secrets.P12_PASSWORD != '' }}
+          HAVE_ID: ${{ secrets.APPLE_ID != '' }}
+          HAVE_PASS: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD != '' }}
+          HAVE_TEAM: ${{ secrets.APPLE_TEAM_ID != '' }}
+        run: |
+          missing=""
+          [ "$HAVE_CERT" = true ] || missing="$missing BUILD_CERTIFICATE_BASE64"
+          [ "$HAVE_P12" = true ] || missing="$missing P12_PASSWORD"
+          [ "$HAVE_ID" = true ] || missing="$missing APPLE_ID"
+          [ "$HAVE_PASS" = true ] || missing="$missing APPLE_APP_SPECIFIC_PASSWORD"
+          [ "$HAVE_TEAM" = true ] || missing="$missing APPLE_TEAM_ID"
+          if [ -n "$missing" ]; then
+            echo "::error::The macOS leg cannot sign without these repository secrets:$missing"
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with: { path: katydid }
+      - uses: actions/checkout@v7
+        with: { repository: alleato-llc/rime, path: rime }
+      - uses: actions/checkout@v7
+        with: { repository: alleato-llc/dorado, path: dorado }
+      - uses: actions/checkout@v7
+        with: { repository: alleato-llc/foxtrot, path: foxtrot }
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: katydid
+      # The tests link Homebrew's dav1d, as ci.yml does; libjxl so the JPEG XL
+      # encoder tests run rather than skip.
+      - name: Install dav1d and libjxl
+        run: brew install dav1d jpeg-xl
+      - uses: oras-project/setup-oras@v2
+      - name: salpa test
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "${{ github.token }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
+          oras pull "ghcr.io/${{ github.repository_owner }}/salpa:${SALPA_VERSION}"
+          SALPA="$PWD/salpa-darwin-arm64"; chmod +x "$SALPA"
+          cd katydid && "$SALPA" --config salpa-release.yaml test
+
+  # The next rust-v* version, and the empty release, created once so the
+  # parallel legs all upload into it (no race to create it).
+  version:
+    name: Version and release
+    needs: [test]
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: katydid
+          fetch-depth: 0 # the rust-v* tags decide the version
+      - uses: oras-project/setup-oras@v2
+      - name: Compute the version and create the release
+        id: v
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "${{ github.token }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
+          oras pull "ghcr.io/${{ github.repository_owner }}/salpa:${SALPA_VERSION}"
+          SALPA="$PWD/salpa-linux-amd64"; chmod +x "$SALPA"
+          VERSION=$(cd katydid && "$SALPA" --config salpa-release.yaml version)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Release: rust-v$VERSION"
+          # Already there on a re-run: leave it.
+          if ! gh release view "rust-v$VERSION" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "rust-v$VERSION" \
+              --repo "${{ github.repository }}" \
+              --target "$GITHUB_SHA" \
+              --title "katydid $VERSION" \
+              --notes "The katydid desktop app. macOS: \`katydid.dmg\`, signed, notarized and universal (one for every Mac). Linux and Windows: portable, unsigned \`katydid-gui-<os>-<arch>\` binaries, for x86-64 and ARM64. See CHANGELOG.md."
+          fi
+
+  # macOS, its own job so the Apple secrets exist here and nowhere else. salpa
+  # builds both arches and fuses them, bundles katydid.app, signs it with the
+  # hardened runtime, then dmg, notarize, staple, publish.
+  build-macos:
+    name: macos-universal
+    needs: [version]
+    runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # The oldest macOS the app runs on (salpa's Info.plist says 11.0), for
+      # the C code built along the way as well as the Rust.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+      P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { path: katydid }
+      - uses: actions/checkout@v7
+        with: { repository: alleato-llc/rime, path: rime }
+      - uses: actions/checkout@v7
+        with: { repository: alleato-llc/dorado, path: dorado }
+      - uses: actions/checkout@v7
+        with: { repository: alleato-llc/foxtrot, path: foxtrot }
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: x86_64-apple-darwin,aarch64-apple-darwin # the universal lipo
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: katydid
+          key: release-macos
+      # nasm assembles dav1d's and rav1e's x86-64 code (the Intel half of the
+      # universal build); meson and ninja build dav1d.
+      - name: Build tools
+        run: brew install nasm meson ninja
+      - name: Static dav1d (arm64 and x86_64, fused)
+        working-directory: katydid
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: scripts/dav1d.sh "$RUNNER_TEMP/dav1d" >> "$GITHUB_ENV"
+      - uses: oras-project/setup-oras@v2
+      - name: salpa build and publish (signed, notarized)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "${{ github.token }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
+          oras pull "ghcr.io/${{ github.repository_owner }}/salpa:${SALPA_VERSION}"
+          SALPA="$PWD/salpa-darwin-arm64"; chmod +x "$SALPA"
+          VERSION="${{ needs.version.outputs.version }}"
+          cd katydid
+          "$SALPA" --config salpa-release.yaml --version "$VERSION" build
+          "$SALPA" --config salpa-release.yaml --version "$VERSION" publish
+          # The same dmg under a name that never changes, for the landing page.
+          # (`gh release upload file#label` sets a label, not the asset's
+          # name, so copy it to that name first.)
+          cp "katydid-$VERSION.dmg" katydid.dmg
+          gh release upload "rust-v$VERSION" katydid.dmg \
+            --repo "${{ github.repository }}" --clobber
+
+  # Linux and Windows, two arches each. No signing secrets reach these
+  # runners. salpa builds the bare binary, named katydid-gui-<os>-<arch>,
+  # and publishes it into the same release.
+  build-portable:
+    name: ${{ matrix.name }}
+    needs: [version]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest, salpa: salpa-linux-amd64 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, salpa: salpa-linux-arm64 }
+          - { name: windows-x86_64, os: windows-latest, salpa: salpa-windows-amd64.exe }
+          - { name: windows-arm64, os: windows-11-arm, salpa: salpa-windows-arm64.exe }
+    runs-on: ${{ matrix.os }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { path: katydid }
+      - uses: actions/checkout@v7
+        with: { repository: alleato-llc/rime, path: rime }
+      - uses: actions/checkout@v7
+        with: { repository: alleato-llc/dorado, path: dorado }
+      - uses: actions/checkout@v7
+        with: { repository: alleato-llc/foxtrot, path: foxtrot }
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: katydid
+          key: release-${{ matrix.name }}
+      - name: Linux windowing libraries and build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev nasm meson ninja-build
+      # dav1d builds with MSVC, so it needs the compiler's environment; meson
+      # and ninja come from pip. nasm assembles dav1d's and rav1e's x86-64 code.
+      - name: MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.name == 'windows-arm64' && 'arm64' || 'x64' }}
+      - name: Build tools (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          pip install meson ninja
+          # Git Bash's coreutils `link` would shadow MSVC's link.exe when
+          # meson looks for a linker.
+          mv /usr/bin/link /usr/bin/link.coreutils 2>/dev/null || true
+      - uses: ilammy/setup-nasm@v1
+        if: matrix.name == 'windows-x86_64'
+      # MSVC cannot assemble the GNU-syntax ARM code in rav1e (the AVIF
+      # encoder) or dav1d. clang-cl, which ships with Visual Studio, can
+      # assemble rav1e's; dav1d builds without its assembly here (DAV1D_ASM),
+      # slower to decode but correct.
+      - name: Use clang-cl for C on Windows ARM64
+        if: matrix.name == 'windows-arm64'
+        shell: bash
+        run: |
+          # Visual Studio's own LLVM, which vcvars leaves off the PATH.
+          vs=$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath)
+          llvm=$(cygpath -u "$vs")/VC/Tools/Llvm/ARM64/bin
+          ls "$llvm/clang-cl.exe"
+          echo "$(cygpath -w "$llvm")" >> "$GITHUB_PATH"
+          echo "CC_aarch64_pc_windows_msvc=clang-cl" >> "$GITHUB_ENV"
+          echo "DAV1D_ASM=false" >> "$GITHUB_ENV"
+      - name: Static dav1d
+        shell: bash
+        working-directory: katydid
+        run: scripts/dav1d.sh "$RUNNER_TEMP/dav1d" >> "$GITHUB_ENV"
+      # oras publishes no windows/arm64 build, so setup-oras cannot install it
+      # on the windows-11-arm leg. Windows on ARM runs x64 programs, so
+      # install the amd64 oras by hand there.
+      - uses: oras-project/setup-oras@v2
+        if: matrix.name != 'windows-arm64'
+      - name: Install oras (amd64, emulated) on windows-arm64
+        if: matrix.name == 'windows-arm64'
+        shell: pwsh
+        run: |
+          $ver = "1.2.0"
+          Invoke-WebRequest -Uri "https://github.com/oras-project/oras/releases/download/v$ver/oras_${ver}_windows_amd64.zip" -OutFile oras.zip
+          Expand-Archive -Path oras.zip -DestinationPath "$env:USERPROFILE\oras" -Force
+          "$env:USERPROFILE\oras" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: salpa build and publish (bare binary)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "${{ github.token }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
+          oras pull "ghcr.io/${{ github.repository_owner }}/salpa:${SALPA_VERSION}"
+          SALPA="$PWD/${{ matrix.salpa }}"; chmod +x "$SALPA" || true
+          VERSION="${{ needs.version.outputs.version }}"
+          cd katydid
+          "$SALPA" --config salpa-release.yaml --version "$VERSION" build
+          "$SALPA" --config salpa-release.yaml --version "$VERSION" publish
+
+  # Redeploy the landing page, so its download links point at this release.
+  # A release created with the workflow's own token starts no other workflow
+  # (GitHub's rule), so deploy-site.yml's `release:` trigger would never fire
+  # for it; and it would fire before the legs had uploaded anything. Starting
+  # the deploy by hand, once every leg is done, is allowed with that token.
+  site:
+    name: Redeploy the landing page
+    needs: [build-macos, build-portable]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # start deploy-site.yml
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: gh workflow run deploy-site.yml --repo "${{ github.repository }}" --ref main

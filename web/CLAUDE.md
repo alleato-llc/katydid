@@ -18,7 +18,12 @@ structure and class names) so the three stay consistent.
   wins, otherwise it follows the system and keeps following it until the user
   picks.
 - `src/components/ThemeToggle.tsx` is a Preact island (`client:load`) that
-  flips and persists the theme. It is the only script on the page.
+  flips and persists the theme.
+- `src/components/Download.tsx` is the other island: the hero's download
+  button, matched to the visitor's platform. The links come from the newest
+  `rust-v*` release's fixed asset names, looked up when the page is built
+  (`src/lib/releases.ts`); with no release, or no network, it offers the
+  source build or links the Releases page, and the build never fails.
 - `src/styles/global.css` is the design system: two themes via the `data-theme`
   attribute on `:root`, with CSS custom properties. The theme is **dorado's,
   value for value** (warm sand and teal in light, deep sea and aqua in dark, a

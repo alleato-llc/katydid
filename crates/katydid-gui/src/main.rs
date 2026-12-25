@@ -4,6 +4,9 @@
 //! things that need a real machine: native file dialogs, a place to remember
 //! the appearance and accent, and an executor to run [`Effect`]s on.
 
+// A release build on Windows is a windowed program: no console behind it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::path::{Path, PathBuf};
 
 use iced::futures::channel::oneshot;

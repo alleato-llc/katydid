@@ -69,6 +69,12 @@ JPEG XL is read everywhere and written where libjxl is installed.
   all three modes. If it is not, it is left out, `katydid list` says why,
   and every other format is unaffected.
 - `KATYDID_LIBJXL` names a specific library file to use.
+- **The signed macOS download writes no JPEG XL.** macOS lets a notarized
+  app load only libraries signed by Apple or by its own developer, so it
+  refuses a libjxl installed by Homebrew, and the app leaves JPEG XL out as
+  it would with none installed. Build from source, or use the command line,
+  to write JPEG XL on a Mac. The Linux and Windows downloads load libjxl
+  where it is installed.
 
 libjxl 0.7 to 0.13 is accepted, and the tests run against 0.13; any other
 version is treated as absent. Where it is present, JPEG XL supports all
@@ -230,6 +236,13 @@ switch forms, Esc quits. Only the options the chosen mode uses are shown.
 ## The window
 
 ![The Reveal screen in the dark appearance, showing a recovered note](web/public/screenshots/reveal-dark.png)
+
+Download it from the
+[latest release](https://github.com/alleato-llc/katydid/releases): a signed
+`katydid.dmg` for every Mac, or a single portable program for Windows or
+Linux (`katydid-gui-<os>-<arch>`, unsigned; on Linux, mark it executable).
+Each has everything it needs built in, AVIF decoding included. Or build it
+yourself (see [Building](#building)).
 
 `katydid-gui` looks like a macOS app: Apple's system colors and bordered
 fields. "Appearance" follows the system's light or dark by default, or
